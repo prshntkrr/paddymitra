@@ -161,9 +161,25 @@ _LETTER_NAMES: dict[str, tuple[str, ...]] = {
 # full stop, danda, hyphen, ZWNJ/ZWJ.
 _SEP = r"[\s.।\-‌‍]*"
 
+# WHERE AN ODIA PHRASE IS ALLOWED TO END.
+#
+# A phrase rule is a plain substring match, so a short key matches inside a
+# longer word: ଖତ (manure) fired inside ଖତିଆନ (the land record) and produced
+# "manure (FYM)ିଆନ". A hard "no Odia letter after" guard would be wrong in the
+# other direction, because Odia glues its case endings straight onto the noun
+# and the inflected form is the one actually spoken (ଖତରେ, "in the manure").
+#
+# So: the phrase may be followed by ONE case ending and then must stop. The
+# ending is matched in a LOOKAHEAD, never consumed, so it survives into the
+# text the translator reads.
+_CASE_TAIL = r"(?:ରେ|ରୁ|ରୀ|ର|କୁ|ଙ୍କ|ଟା|ଟି|ଗୁଡ଼ିକ|ମାନ)"
+
 # Odia letters + the marks that bind to them. Used for a "not glued to another
 # Odia word" boundary, so ପିଆଇ inside a longer native word does not match.
 _ODIA_CHAR = r"଀-୿"
+
+# "the phrase ends here, or ends with one case ending" — see _CASE_TAIL above.
+_WORD_TAIL = rf"(?={_CASE_TAIL}?(?![{_ODIA_CHAR}]))"
 
 
 # ── Corpus-grounded token list ────────────────────────────────────────────
@@ -211,15 +227,74 @@ _SCIENTIFIC_NAMES: dict[str, tuple[str, ...]] = {
     "Gliricidia":   ("ଗ୍ଲିରିସିଡିଆ", "ଗ୍ଲିରିସିଡିଯା"),
 }
 
+# PLACE NAMES. A farmer names where they farm, and the name is built from
+# ordinary words, so the translator translates it: ପିପିଲି (the town of Pipili)
+# came back as "babies" — ପିଲା is "child" — and "which rice suits our Pipili?"
+# was answered for infants. A place name is a proper noun exactly like a variety
+# name, and the same fix applies: put it into Latin before the model sees it, so
+# there is nothing left to translate.
+#
+# Extend from field data. A name that is NOT spoken in the service area costs
+# nothing here (it simply never matches), but a name that collides with a common
+# word must be listed or it will be translated away.
+_PLACE_NAMES: dict[str, tuple[str, ...]] = {
+    "Pipili":       ("ପିପିଲି", "ପିପିଳି"),
+    "Puri":         ("ପୁରୀ",),
+    "Khordha":      ("ଖୋର୍ଧା", "ଖୋରଧା"),
+    "Cuttack":      ("କଟକ",),
+    "Jajpur":       ("ଯାଜପୁର", "ଜାଜପୁର"),
+    "Kendrapara":   ("କେନ୍ଦ୍ରାପଡ଼ା", "କେନ୍ଦ୍ରାପଡା"),
+    "Jagatsinghpur": ("ଜଗତସିଂହପୁର",),
+    "Balasore":     ("ବାଲେଶ୍ୱର", "ବାଲେଶ୍ବର"),
+    "Bhadrak":      ("ଭଦ୍ରକ",),
+    "Ganjam":       ("ଗଞ୍ଜାମ",),
+    "Mayurbhanj":   ("ମୟୂରଭଞ୍ଜ", "ମୟୁରଭଞ୍ଜ"),
+    "Sambalpur":    ("ସମ୍ବଲପୁର",),
+    "Bargarh":      ("ବରଗଡ଼", "ବରଗଡ"),
+    "Bhubaneswar":  ("ଭୁବନେଶ୍ୱର", "ଭୁବନେଶ୍ବର"),
+}
+
+# PEST AND DISEASE NAMES. The farmer names the problem; the corpus names it in
+# English, and that English string is the only one that retrieves the chunk.
+# Two reported failures came from here:
+#
+#   ଗୁଣ୍ଡି ପୋକ   -> "soil gundhi bug"   (ଗୁଣ୍ଡି read as ଗୁଣ୍ଡ, dust/soil)
+#   ଫଲ୍ସ ମୋଟ୍ସ  -> "false positives"   (an STT-mangled "false smut")
+#
+# Neither reached the documents, and both questions were answerable. The Odia
+# here is what the STT engine ACTUALLY produced, mis-spellings included — that
+# is the string the pipeline has to match, not the dictionary spelling.
+_PEST_DISEASE_NAMES: dict[str, tuple[str, ...]] = {
+    # Verified against reported farmer audio.
+    "gundhi bug":  ("ଗୁଣ୍ଡି ପୋକ", "ଗୁନ୍ଧି ପୋକ", "ଗୁଣ୍ଢି ପୋକ", "ଗାନ୍ଧି ପୋକ",
+                    "ଗନ୍ଧି ପୋକ"),
+    "false smut":  ("ଫଲ୍ସ ମୋଟ୍ସ", "ଫଲ୍ସ ସ୍ମଟ୍", "ଫଲ୍ସ ସ୍ମଟ", "ଫଲସ ସ୍ମଟ"),
+    # Added by expectation, not yet seen in reported audio. Harmless if never
+    # spoken; confirm the spellings with an Odia speaker before relying on them.
+    "stem borer":  ("କାଣ୍ଡ ବିନ୍ଧା ପୋକ", "ଗଜା ପୋକ"),
+    "leaf folder": ("ପତ୍ର ମୋଡ଼ା ପୋକ", "ପତ୍ର ମୋଡା ପୋକ"),
+    "blast":       ("ବ୍ଲାଷ୍ଟ ରୋଗ",),
+}
+
 # Multi-word Odia phrases that must retrieve as an ACRONYM rather than as their
 # literal English translation. "Blue Green Algae" appears 0 times in the corpus
 # while "BGA" appears 10 times, so translating the phrase literally guarantees a
 # retrieval miss. Both forms are emitted: the acronym for the lexical match, the
 # spelled-out name for the semantic/embedding match.
+#
+# THE ଖତ ENTRIES ARE ORDER-SENSITIVE AND THAT IS THE POINT. ଖତ on its own is
+# manure in general, but ଜିଆ ଖତ is vermicompost and ଗୋବର ଖତ is farmyard manure —
+# three different answers. Rules are applied longest-first (see _compiled_rules),
+# so the qualified forms are consumed before the bare word is ever reached and
+# "ଜିଆ ଖତ" can never degrade into FYM. Reported as "unable to recognise FYM".
 _PHRASE_TO_TOKEN: dict[str, str] = {
     "ନୀଳ ହରିତ ଶୈବାଳ": "BGA (blue-green algae)",
     "ନୀଳ-ହରିତ ଶୈବାଳ": "BGA (blue-green algae)",
     "ନୀଳ ସବୁଜ ଶୈବାଳ": "BGA (blue-green algae)",
+    "ଜିଆ ଖତ": "vermicompost",
+    "କେଞ୍ଚୁଆ ଖତ": "vermicompost",
+    "ଗୋବର ଖତ": "FYM (farmyard manure)",
+    "ଖତ": "manure (FYM)",
 }
 
 
@@ -255,13 +330,17 @@ def _compiled_rules() -> list[tuple[re.Pattern, str]]:
         norm = normalize_odia(phrase)
         # allow flexible whitespace / optional hyphen between the words
         flexible = _SEP.join(re.escape(w) for w in norm.split())
-        rules.append((flexible, token, len(norm) + 1000))
+        rules.append((rf"(?<![{_ODIA_CHAR}]){flexible}{_WORD_TAIL}",
+                      token, len(norm) + 1000))
 
-    # 2. Scientific names, matched on their Odia spelling.
-    for token, variants in _SCIENTIFIC_NAMES.items():
-        for v in variants:
-            norm = normalize_odia(v)
-            rules.append((re.escape(norm), token, len(norm) + 500))
+    # 2. Scientific names, place names and pest/disease names, matched on their
+    #    Odia spelling. All three are proper nouns or fixed corpus terms: the
+    #    model's job is to leave them alone, not to render them.
+    for table in (_SCIENTIFIC_NAMES, _PLACE_NAMES, _PEST_DISEASE_NAMES):
+        for token, variants in table.items():
+            for v in variants:
+                norm = normalize_odia(v)
+                rules.append((re.escape(norm), token, len(norm) + 500))
 
     # 3. Acronyms + variety prefixes, matched as dictated letter names.
     #    Guarded so the sequence is not glued to a surrounding Odia word.
@@ -460,9 +539,11 @@ def pin_list_for_prompt(found: list[str]) -> str:
         "\nTECHNICAL TOKENS — the text already contains these in Latin script: "
         + ", ".join(found)
         + ". Reproduce each one EXACTLY as written, in Latin script. They are "
-        "acronyms, institute names or scientific names. Never translate them, "
+        "acronyms, institute names, scientific names, PLACE names, or the "
+        "standard English name of a pest or disease. Never translate them, "
         "never spell them out, never write them in Odia script, never expand or "
-        "abbreviate them."
+        "abbreviate them. A place name in particular is a proper noun: never "
+        "render the ordinary meaning of the words it is built from."
     )
 
 

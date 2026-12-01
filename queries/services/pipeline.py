@@ -1772,6 +1772,40 @@ def _repair_odia_mishearings(text: str) -> str:
     return out
 
 
+# A FARMER OPENS BY ADDRESSING SOMEONE, AND THE ADDRESS IS NOT THE QUESTION.
+#
+# "ରବି ଭାଇ, 120 ଦିନ କିସମ ଧାନ କ'ଣ?" came back as "Rabi Bhai, what is 120 days
+# variety rice?" — the name was carried into the English, and from there into
+# retrieval, where ରବି also collides with the RABI SEASON. The farmer is simply
+# saying "Rabi brother, ...".
+#
+# Stripped ONLY when all three hold, because each one on its own is ambiguous:
+#   * it is at the START of the question — ଭାଇ mid-sentence is a real word,
+#   * an HONORIFIC is present — a bare leading name is far more likely a variety,
+#   * a COMMA or ଦଣ୍ଡ closes it — the pause is what makes it an address.
+# A greeting with no name (ନମସ୍କାର, ହାଲୋ) is dropped on the same terms.
+_ODIA_HONORIFIC = r"(?:ଭାଇ|ଭାଉଜ|ଆପା|ଦିଦି|ନାନୀ|ସାର|ମ୍ୟାଡାମ|ବାବୁ|ମହାଶୟ|ଜୀ)"
+_ODIA_GREETING = r"(?:ନମସ୍କାର|ନମସ୍କାରା|ଜୟ\s*ଜଗନ୍ନାଥ|ହାଲୋ|ହେଲୋ)"
+_VOCATIVE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:[^\s,।]{1,20}\s+)?" + _ODIA_HONORIFIC + r"|"   # [name] + honorific
+    + _ODIA_GREETING +                                   # or a bare greeting
+    r")\s*[,，।]+\s*"
+)
+
+
+def _strip_vocative(text: str) -> str:
+    """Drop a leading form of address so it never reaches retrieval."""
+    out = (text or "").lstrip()
+    stripped = _VOCATIVE_RE.sub("", out, count=1)
+    if stripped != out and stripped.strip():
+        log.info("translate_in | leading address dropped: %r -> %r", out, stripped)
+        return stripped
+    # An address with nothing after it IS the whole message; leave it alone
+    # rather than handing the pipeline an empty question.
+    return out
+
+
 # A NAME THE FALLBACK INVENTED. Google renders unknown Odia as ordinary words;
 # the LLM sometimes transliterates the same words into a Title Case proper noun.
 # A fabricated variety name is worse than a vague sentence, because retrieval
@@ -2059,6 +2093,11 @@ def translate(text: str, source_lang: str, target_lang: str) -> str:
         # (ରୋଗପୋକ) rendered as something else entirely. Which stage did it
         # is now readable in the log instead of reconstructible by hand.
         log.info("translate_in | 1 original odia = %r", text)
+
+        # BEFORE anything is pinned: a leading "ରବି ଭାଇ," would otherwise be
+        # protected as a name and carried all the way into retrieval.
+        text = _strip_vocative(text)
+
         text, pinned_tokens = protect_input_terms(text)
         log.info("translate_in | 2 after protect_input_terms = %r (pinned=%s)",
                  text, pinned_tokens)
@@ -2123,6 +2162,17 @@ def translate(text: str, source_lang: str, target_lang: str) -> str:
             "mean the crop is ready, mature or harvested. Other condition verbs "
             "(ଶୁଖିଗଲା dried, ପଚିଗଲା rotted, ମରିଗଲା died, ହଳଦିଆ ହୋଇଗଲା turned yellow) "
             "must likewise be kept.\n"
+            # ପାଚିବା is "to ripen" for a crop and "to cook" for food. The food
+            # sense won: "ଧାନ ପାଚିଗଲା ପରେ ... ଗୁଣ୍ଡି ପୋକ" became "after the rice
+            # is cooked, the soil gundhi bug appears" — a pest question about a
+            # ripening field turned into a kitchen sentence, and retrieval was
+            # handed nothing it could match.
+            "ପାଚିବା IS RIPENING, NOT COOKING: when the subject is a crop in the "
+            "field (ଧାନ, ଫସଲ, ଗଛ, or a named variety), ପାଚିଗଲା / ପାଚିଛି / "
+            "ପାଚିଯାଇଛି / ପାଚିବା means the crop has RIPENED or MATURED on the "
+            "plant. Translate it as 'ripened' or 'at maturity'. NEVER write "
+            "'cooked', 'boiled' or any kitchen word — rice in a question from a "
+            "farmer is a standing crop, not food being prepared.\n"
             "A NUMBER IS NOT PART OF A VARIETY NAME WHEN A UNIT FOLLOWS IT: in "
             "'<variety> ୫୫ ଦିନରେ', the 55 belongs to ଦିନ (days) and is a duration — "
             "write '<variety> at 55 days', NEVER '<variety> 55'. Only attach a "
@@ -2558,8 +2608,13 @@ _DOMAIN_SYNONYMS = [
     (_re.compile(r"\b(dry\s*land|dry\s*field|dryland|no standing water|"
                  r"without standing water|stays dry|field stays dry|rainfed|"
                  r"un-?irrigated|drought[- ]?prone)\b", _re.I), "upland"),
+    # "shallow field" / "low field" / "low lying" are how the farmer says it;
+    # the documents only ever say "lowland". See entity_intent.LAND_TYPES,
+    # which holds the same equivalence for the ANSWER side.
     (_re.compile(r"\b(low\s*land|lowland|water[- ]?logged|"
-                 r"submerged|flood[- ]?prone)\b", _re.I), "lowland"),
+                 r"submerged|flood[- ]?prone|shallow\s+(?:field|bil|plot)|"
+                 r"low\s+(?:field|plot)|low[- ]?lying|water\s+stands)\b",
+                 _re.I), "lowland"),
     # The farmer says "drought-resistant"; the documents say "drought tolerant" /
     # "stress tolerant" (e.g. the Sahbhagi Dhan factsheet). Bridge the wording so
     # retrieval finds those variety documents.
@@ -2579,6 +2634,20 @@ _DOMAIN_SYNONYMS = [
      "MOP muriate of potash"),
     (_re.compile(r"\b(green manur\w*|dhanicha|dhaincha|sesbania)\b", _re.I),
      "green manuring"),
+    # A farmer who cannot get urea is asking for the OTHER nitrogen source. The
+    # documents index that by PRODUCT NAME; they never use the word
+    # "alternative", so the question as asked matches nothing and the answer
+    # came back as the urea schedule the farmer had just ruled out. Bridge the
+    # intent to the products so retrieval has a name to find.
+    # VERIFY AGAINST THE CORPUS: if these products are not in the indexed
+    # documents, the honest answer is "no substitute is given" — this variant
+    # only gives retrieval the chance to find one that IS there.
+    (_re.compile(r"\b(?:instead\s+of|in\s+place\s+of|substitute|alternative|"
+                 r"cannot\s+get|can'?t\s+get|do\s*n[o']?t\s+get|not\s+available)"
+                 r"\b[^?.]{0,40}\burea\b"
+                 r"|\burea\b[^?.]{0,40}\b(?:instead|substitute|alternative|"
+                 r"not\s+available|do\s*n[o']?t\s+get|cannot\s+get)\b", _re.I),
+     "ammonium sulphate alternative nitrogen fertiliser"),
     # Dhanicha/Dhaincha/Sesbania are the SAME crop spelled differently in the
     # documents; search all spellings so benefit/usage chunks are not missed.
     (_re.compile(r"\bdhanicha\b", _re.I), "dhaincha"),
@@ -4385,6 +4454,7 @@ SCOPE_BROAD = "broad"                  # open-ended "how do I manage X"
 SCOPE_TIMING_QUANTITY = "timing_and_quantity"
 SCOPE_QUANTITY = "quantity"            # one figure
 SCOPE_SINGLE_FACT = "single_fact"      # one property of one thing
+SCOPE_SELECTION = "selection"          # "which one should I use"
 SCOPE_DEFAULT = "direct"
 
 _SCOPE_COMPLETE_RE = re.compile(
@@ -4408,6 +4478,36 @@ _SCOPE_SINGLE_FACT_RE = re.compile(
     r"seed\s+rate|spacing|name)\b|\bhow\s+long\s+does\b|\bhow\s+many\s+days\b",
     re.IGNORECASE)
 
+# "WHICH ONE?" IS NOT "HOW MUCH OF IT?".
+#
+# "ଧାନ ଚାଷ ପାଇଁ କେଉଁ ସାର ସବୁଠାରୁ ଭଲ?" — which fertiliser is best for rice —
+# was answered "at the panicle initiation stage, apply 30-35 kg urea and 15 kg
+# MOP per acre". Every figure in that sentence is correct and none of it
+# answers the question: the farmer asked WHICH input to use and was handed one
+# growth stage's dose, chosen by whichever chunk retrieval happened to rank
+# first. The question names no stage and asks for no number.
+#
+# This is the gap the other scopes left. SCOPE_QUANTITY covers "how much",
+# SCOPE_SINGLE_FACT covers one property of one named thing, and a bare "which
+# one" matched neither, so it fell through to SCOPE_DEFAULT — which tells the
+# model to answer directly and says nothing about naming the options.
+_SCOPE_SELECTION_RE = re.compile(
+    r"\b(?:which|what)\s+(?:kind\s+of\s+|type\s+of\s+|sort\s+of\s+)?"
+    r"(?:fertili[sz]ers?|manures?|composts?|inputs?|nutrients?|"
+    r"variet(?:y|ies)|rice|paddy|seeds?|cultivars?)\b"
+    r"[^?.]{0,60}?"
+    # CHOOSING words only. "should I APPLY" / "should I USE" are deliberately
+    # absent: "What fertiliser should I apply in DSR?" asks what to DO, and
+    # this project already decided that question earns the whole schedule
+    # (see test_answer_scope.test_an_unrecognised_question_keeps_the_ordinary_
+    # behaviour). Only a word that asks to pick between options belongs here.
+    r"\b(?:best|good|better|suitable|suited|recommended|recommend|right|"
+    r"ideal|prefer\w*|"
+    r"should\s+(?:i|we)\s+(?:grow|sow|plant|choose|select)|"
+    r"can\s+(?:i|we)\s+(?:grow|sow|plant)|"
+    r"to\s+(?:grow|sow|plant|choose))\b",
+    re.IGNORECASE)
+
 
 def response_scope(question: str) -> str:
     """How much of the CONTEXT this question asked for.
@@ -4423,6 +4523,11 @@ def response_scope(question: str) -> str:
         return SCOPE_BROAD
     if _SCOPE_SINGLE_FACT_RE.search(text):
         return SCOPE_SINGLE_FACT
+    # Checked BEFORE the quantity scopes but gated on them: "which fertiliser
+    # is best" is a selection, "how much of which fertiliser" is a quantity
+    # question that happens to name the choice, and the figure is what matters.
+    if _SCOPE_SELECTION_RE.search(text) and not _SCOPE_HOWMUCH_RE.search(text):
+        return SCOPE_SELECTION
     when, how_much = _SCOPE_WHEN_RE.search(text), _SCOPE_HOWMUCH_RE.search(text)
     if when and how_much:
         return SCOPE_TIMING_QUANTITY
@@ -4451,6 +4556,15 @@ _SCOPE_NOTES = {
         "The farmer asked HOW MUCH. Give the figure for what they named, with "
         "its unit and the stage it belongs to, and stop. Do not add the other "
         "products, the other stages, or the rest of the schedule."),
+    SCOPE_SELECTION: (
+        "The farmer asked WHICH ONE to use — not how much, and not for one "
+        "growth stage. NAME the options the CONTEXT recommends for what they "
+        "described, and say in a few words what each one is for. A dose for a "
+        "single stage is NOT an answer to this question: do not open with one, "
+        "and give a figure only where the CONTEXT ties it directly to the "
+        "choice itself. If the CONTEXT recommends several, name them all "
+        "rather than picking one; if it recommends none for their situation, "
+        "say so plainly."),
     SCOPE_TIMING_QUANTITY: (
         "The farmer asked WHEN and HOW MUCH. Both belong in the answer, and "
         "each stage the CONTEXT supports for what they named should carry its "
@@ -4479,6 +4593,201 @@ def _scope_note(question: str) -> str:
         return ""
     log.info("answer scope | %s", scope)
     return f"\n- ANSWER SCOPE for THIS question — {scope}. {detail}\n"
+
+
+# ── Which INPUT the farmer named ──────────────────────────────────────────
+#
+# Two reported failures are the same mistake: the answer was about a DIFFERENT
+# input than the one asked about.
+#
+#   "ଗୋଟେ ଏକର ପ୍ରତି ଗୋବର ଖତ କେତେ ପ୍ରୟୋଗ କରିବା ଦରକାର?"  (how much FYM per acre)
+#       -> "grow a green-manure crop (1 hectare is about 2.47 acres)"
+#
+#   "ୟୁରିଆ ଯଦି ଆମର ନ ମିଳେ ଆମେ ତା ପାଇଁ କଣ ସାର ପକେଇ ପାରିବୁ?"  (what INSTEAD of urea)
+#       -> the full basal/tillering/panicle urea schedule
+#
+# Both are retrieval doing its job and generation ignoring the subject: the
+# chunks that come back for "manure" talk about every kind of manure, and the
+# chunks for "urea" talk about applying urea. Nothing told the model that the
+# farmer had named ONE input and excluded the others.
+#
+# These are families, not single words, because the farmer and the documents
+# rarely use the same one: FYM / farmyard manure / cow dung / gobar are one
+# thing, and green manure / dhaincha / sesbania are a different thing with a
+# different rate.
+_INPUT_FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("vermicompost",        (r"vermi\s*-?\s*compost", r"earthworm\s+compost")),
+    ("farmyard manure (FYM)", (r"\bfym\b", r"farm\s*-?\s*yard\s+manure",
+                               r"\bcow\s*dung\b", r"\bgobar\b")),
+    ("green manure",        (r"green\s+manur\w*", r"\bdhaincha\b", r"\bdhanicha\b",
+                             r"\bsesbania\b")),
+    ("compost",             (r"\bcompost\b",)),
+    ("urea",                (r"\burea\b",)),
+    ("DAP",                 (r"\bdap\b", r"di\s*-?\s*ammonium\s+phosphate")),
+    ("MOP",                 (r"\bmop\b", r"muriate\s+of\s+potash", r"\bpotash\b")),
+    ("SSP",                 (r"\bssp\b", r"single\s+super\s*-?\s*phosphate")),
+    ("ammonium sulphate",   (r"ammonium\s+sulph?ate",)),
+    ("zinc sulphate",       (r"zinc\s+sulph?ate",)),
+)
+_INPUT_FAMILY_RES = tuple(
+    (label, re.compile("|".join(p for p in pats), re.IGNORECASE))
+    for label, pats in _INPUT_FAMILIES
+)
+
+
+def named_inputs(question: str) -> list:
+    """The input families this question names, most specific first.
+
+    'vermicompost' is listed before 'compost' and wins it: the bare word is a
+    substring of the specific one, and answering a vermicompost question with a
+    compost rate is the very drift this exists to stop.
+    """
+    text = question or ""
+    found: list = []
+    for label, rx in _INPUT_FAMILY_RES:
+        if rx.search(text):
+            found.append(label)
+    if "vermicompost" in found and "compost" in found:
+        found.remove("compost")
+    return found
+
+
+# The farmer says they cannot GET the input, and asks what to use in its place.
+# "If we do not get urea" is not a question about urea.
+_SUBSTITUTION_RE = re.compile(
+    r"\binstead\s+of\b|\bin\s+place\s+of\b|\bsubstitute\b|\balternative\b|"
+    r"\breplacement\b|\breplace\b|\brather\s+than\b|\bother\s+than\b|"
+    r"\bif\s+(?:we|i)\s+(?:do\s*n[o']?t|cannot|can\s*not|can'?t)\s+"
+    r"(?:get|find|buy|afford)\b|"
+    r"\b(?:is|are|was|were)\s+not\s+available\b|\bnot\s+getting\b|"
+    r"\bunable\s+to\s+(?:get|buy|find)\b|\bout\s+of\s+stock\b|"
+    r"\bno\s+(?:urea|dap|mop|fertili[sz]er)\b",
+    re.IGNORECASE)
+
+
+def _substitution_note(question: str) -> str:
+    """Instruction for a "what can I use INSTEAD of X" question, or ""."""
+    if not _SUBSTITUTION_RE.search(question or ""):
+        return ""
+    missing = named_inputs(question)
+    if not missing:
+        return ""
+    what = ", ".join(missing)
+    log.info("answer intent | substitution requested for %s", what)
+    return (
+        f"\n- SUBSTITUTION: the farmer has said they CANNOT GET {what}. They "
+        f"are asking what to use INSTEAD. Name a DIFFERENT input from the "
+        f"CONTEXT that supplies the same nutrient or serves the same purpose, "
+        f"and give its rate if the CONTEXT states one. Do NOT answer with the "
+        f"dose, schedule or application method for {what} itself — they have "
+        f"already told you it is unavailable, so that answer is useless to "
+        f"them. If the CONTEXT names no alternative, say plainly that no "
+        f"substitute is given in the available information; never invent one.\n"
+    )
+
+
+# ── The unit the farmer asked in ──────────────────────────────────────────
+#
+# "ପିଲ ସାର ହିସାବରେ କେତେ ଲେଖା ଏକରକୁ ଦିଆଯିବ?" asked for the tillering dose per
+# acre and named a unit. The documents write that dose in kilograms, the answer
+# repeated the document's unit, and the farmer — who had asked in grams — had
+# to do the conversion standing in a field. Reported as "provide additional
+# information in grams".
+#
+# The document's own figure is never replaced, because that is the number the
+# answer is grounded in. The asked-for unit is added BESIDE it.
+_UNIT_REQUESTS: tuple[tuple[str, str], ...] = (
+    (r"\bgram(?:s)?\b|\bgm\b|\bgms\b", "grams"),
+    (r"\bkilogram(?:s)?\b|\bkilo(?:s)?\b|\bkg\b", "kilograms"),
+    (r"\bquintal(?:s)?\b", "quintals"),
+    (r"\bmilli\s*-?\s*litre(?:s)?\b|\bml\b", "millilitres"),
+    (r"\blitre(?:s)?\b|\bliter(?:s)?\b", "litres"),
+    (r"\bbag(?:s)?\b", "bags"),
+)
+_UNIT_REQUEST_RES = tuple((re.compile(p, re.IGNORECASE), label)
+                          for p, label in _UNIT_REQUESTS)
+
+
+def requested_unit(question: str) -> str:
+    """The unit the farmer asked the answer in, or "".
+
+    Only when they are ASKING FOR A QUANTITY. "I applied 2 kg last year" names
+    a unit without requesting one, and rewriting that answer into kilograms
+    would be noise.
+    """
+    text = question or ""
+    if not _SCOPE_HOWMUCH_RE.search(text):
+        return ""
+    for rx, label in _UNIT_REQUEST_RES:
+        if rx.search(text):
+            return label
+    return ""
+
+
+def _unit_note(question: str) -> str:
+    """Instruction to answer in the unit the farmer used, or ""."""
+    unit = requested_unit(question)
+    if not unit:
+        return ""
+    log.info("answer intent | farmer asked in %s", unit)
+    return (
+        f"\n- THE FARMER ASKED IN {unit.upper()}. Give the figure the CONTEXT "
+        f"states, in the CONTEXT's own unit, and then give the SAME quantity "
+        f"converted to {unit} beside it — for example '25 kg (25000 grams) per "
+        f"acre'. Convert only; never change the quantity, never round it to a "
+        f"different value, and never present the converted figure on its own as "
+        f"if the document stated it. If the CONTEXT gives no figure at all, do "
+        f"not invent one to convert.\n"
+    )
+
+
+# ── When the CONTEXT falls short ──────────────────────────────────────────
+#
+# A bare refusal was being returned for questions the documents partly
+# answered: asked how much vermicompost per acre, the farmer got "the
+# information available does not specify" and nothing else, though the
+# documents describe vermicompost and its use. Reported repeatedly as "unable
+# to answer" and "provide additional information".
+#
+# This does NOT loosen the grounding rule. Nothing may be invented; the change
+# is that what the CONTEXT genuinely holds about the thing asked for must be
+# given instead of being discarded along with the missing figure.
+_PARTIAL_ANSWER_RULE = (
+    "\nWHEN THE INFORMATION FALLS SHORT:\n"
+    "- Say what is missing in ONE short clause, then give what the CONTEXT "
+    "DOES hold about the very thing the farmer asked about. A farmer who asks "
+    "a rate and is told only 'that is not specified' has been given nothing, "
+    "even when the documents describe the input, when to apply it, or how it "
+    "is prepared.\n"
+    "- The substitute material must be about THE SAME input or THE SAME "
+    "question. Do not fill the gap with a different product, a different "
+    "stage, or general advice the farmer did not ask for.\n"
+    "- Never invent, estimate or infer a figure to close the gap. An honest "
+    "'the rate is not stated, but the documents say ...' is right; a plausible "
+    "number is not.\n"
+    "- Only when the CONTEXT holds nothing usable about what was asked may the "
+    "whole answer be that nothing is available.\n"
+)
+
+
+def _named_input_note(question: str) -> str:
+    """Instruction pinning the answer to the input the farmer named, or ""."""
+    if _SUBSTITUTION_RE.search(question or ""):
+        return ""                      # handled by _substitution_note instead
+    named = named_inputs(question)
+    if len(named) != 1:
+        return ""                      # none named, or the farmer compared two
+    what = named[0]
+    others = [label for label, _ in _INPUT_FAMILIES if label != what]
+    log.info("answer intent | question is about %s only", what)
+    return (
+        f"\n- THE FARMER NAMED ONE INPUT: {what}. Every figure and instruction "
+        f"in the answer must be about {what} itself. {', '.join(others[:4])} "
+        f"and the other inputs are DIFFERENT materials applied at DIFFERENT "
+        f"rates — a rate for one of them is not an answer about {what}. If the "
+        f"CONTEXT gives no figure for {what}, say that plainly rather than "
+        f"giving the figure for something else.\n"
+    )
 
 
 def _requested_criterion(intent) -> str:
@@ -5234,6 +5543,12 @@ def generate_answer(query_text_en: str, retrieved_hits: list, user_type: str = "
         + "make the answer wrong or misleading on its own terms — never merely "
         + "because the CONTEXT contains it.\n"
         + _scope_note(query_text_en)
+        # Which INPUT the answer may be about. Both are no-ops unless the
+        # question names one, and they are mutually exclusive by construction.
+        + _substitution_note(query_text_en)
+        + _named_input_note(query_text_en)
+        + _unit_note(query_text_en)
+        + _PARTIAL_ANSWER_RULE
         + scale_note
         # SHAPE, not length. Every rule above governs WHAT may be in the answer;
         # none of them governed how it opens, and that is where the padding was

@@ -138,6 +138,39 @@ _RUN_RE = re.compile(
 _ONE_RE = re.compile(rf"(?<![{_ODIA_RANGE}])(?:{_WORD_ALT})(?![{_ODIA_RANGE}])")
 
 
+# A CASE ENDING GLUED ONTO THE LAST WORD OF A COMPOSITE NUMBER.
+#
+# "ହଜାରେ ସତରର ଅବଧି କେତେ ଦିନ?" — how long does 1017 take? — converted only its
+# first half. The run regex demands no Odia letter after a number word (that is
+# what keeps ଏକର, "acre", from being read as ଏକ + ର), so ସତରର failed to match,
+# ହଜାରେ became a lone 1000, and the farmer was answered about "1000 satara": a
+# variety that does not exist.
+#
+# The ending is stripped ONLY from a number word that DIRECTLY FOLLOWS another
+# number word. A lone ଏକର is never touched, because nothing precedes it — the
+# original protection is left exactly as it was. _UNIT_LOOKALIKES covers the
+# remaining case, where a real unit happens to sit after a number word
+# ("ହଜାରେ ଏକର", a thousand acres) and must not be split.
+_CASE_SUFFIX = r"(?:ରେ|ରୁ|ର|କୁ)"
+_UNIT_LOOKALIKES: frozenset[str] = frozenset(
+    normalize_odia(w) for w in ("ଏକର",)          # acre — ଏକ + ର only by accident
+)
+_SUFFIXED_TAIL_RE = re.compile(
+    rf"((?:{_WORD_ALT})\s+)((?:{_WORD_ALT}))({_CASE_SUFFIX})(?![{_ODIA_RANGE}])"
+)
+
+
+def strip_trailing_case_suffix(text: str) -> str:
+    """Drop a case ending from the final word of a spoken composite number."""
+    def _repl(m: re.Match) -> str:
+        if normalize_odia(m.group(2) + m.group(3)) in _UNIT_LOOKALIKES:
+            return m.group(0)                     # a unit, not a suffixed number
+        log.info("odia_numbers: case ending %r dropped from %r",
+                 m.group(3), m.group(2) + m.group(3))
+        return m.group(1) + m.group(2)
+    return _SUFFIXED_TAIL_RE.sub(_repl, text)
+
+
 def _evaluate(words: list[str]) -> float | None:
     """Evaluate a run of Odia number words to a single value.
 
@@ -209,6 +242,9 @@ def convert_odia_numbers(text: str) -> tuple[str, list[tuple[str, str]]]:
         return text or "", []
 
     out = normalize_odia(text).translate(_DIGIT_TABLE)
+    # Before the runs are found: a case ending on the last word hides the second
+    # half of a composite number from the run regex entirely.
+    out = strip_trailing_case_suffix(out)
     conversions: list[tuple[str, str]] = []
 
     def _sub(m: re.Match) -> str:

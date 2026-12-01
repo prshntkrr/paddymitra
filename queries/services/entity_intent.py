@@ -195,8 +195,26 @@ LAND_TYPES = {
     "irrigated_lowland": ("irrigated lowland", "irrigated low land"),
     "rainfed_lowland": ("rainfed lowland", "rainfed low land"),
     "deepwater": ("deepwater", "deep water land", "semi-deep water"),
+    # THE FARMER DOES NOT SAY "LOWLAND". They say their field is low, or
+    # shallow, or that water stands in it. "ଆମର ଖାଲ ବିଲ ପାଇଁ କୋଉ ଧାନ ଉପଯୁକ୍ତ?"
+    # arrived as "which rice is suitable for our shallow FIELD" — and every
+    # phrase here used to require the word "land", so nothing matched, no land
+    # type was detected, no lowland variety was ever searched for, and an
+    # answerable question came back as "no information available".
+    #
+    # "shallow field" is deliberately filed under the GENERAL lowland and not
+    # under shallow_lowland: a farmer calling their field shallow is describing
+    # low-lying ground, not naming the "shallow favourable lowland" ecosystem
+    # the variety sheets release for. The specific wording still wins when it
+    # is actually used, because the longest matched phrase takes the facet.
+    # Deliberately NOT here: "water stands". It is how a farmer describes a
+    # lowland field, but it is also the ordinary wording of every irrigation
+    # instruction in the corpus ("water should stand 5 cm"), so it would turn
+    # water-management questions into variety-suitability ones.
     "lowland": ("lowland", "lowlands", "low land", "low-land", "waterlogged",
-                "water logged", "water-logged", "submerged land"),
+                "water logged", "water-logged", "submerged land",
+                "shallow field", "low field", "low lying", "low-lying",
+                "low lying field"),
 }
 # A specific lowland is still a lowland when it comes to searching document
 # lines: "shallow favourable lowland" should also be found by "lowland".
