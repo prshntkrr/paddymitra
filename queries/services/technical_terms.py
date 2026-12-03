@@ -295,6 +295,56 @@ _PHRASE_TO_TOKEN: dict[str, str] = {
     "କେଞ୍ଚୁଆ ଖତ": "vermicompost",
     "ଗୋବର ଖତ": "FYM (farmyard manure)",
     "ଖତ": "manure (FYM)",
+
+    # ପାଚିବା IS RIPENING, AND THE PROMPT CANNOT SAY SO.
+    #
+    # "ଧାନ ପାଚିଗଲା ପରେ ... ଗୁଣ୍ଡି ପୋକ" came back as "after the rice is COOKED,
+    # the soil gundhi bug appears" — a pest question about a ripening field
+    # turned into a kitchen sentence. The rule forbidding that was written into
+    # the translation PROMPT, and it never fired: Google Translate is the
+    # primary engine on this path and never reads the prompt, so every
+    # prompt-only translation rule is dead unless the LLM fallback runs.
+    #
+    # Substituting the English here is what actually works, because it happens
+    # BEFORE the text reaches Google. The word is already English, so there is
+    # nothing left for either engine to get wrong.
+    #
+    # ପଚି- (rotted) is a DIFFERENT word from ପାଚି- (ripened); only the ା
+    # separates them, and _CROP_CONDITIONS already maps ପଚିଗଲା to "rot". The
+    # entries below all carry the ା, so the two never collide.
+    "ପାଚିଗଲା": "ripened",
+    "ପାଚିଯାଇଛି": "ripened",
+    "ପାଚିଛି": "ripened",
+    "ପାଚିଲା": "ripened",
+    "ପାଚିବା": "ripening",
+    "ପାଚୁଛି": "ripening",
+
+    # The farmer names the bug by its colour (ମାଟିଆ, clay-coloured), and that
+    # descriptor was translated literally as "soil gundhi bug" — a pest the
+    # documents have never heard of. Listed longest-first, so the full phrase
+    # is consumed before the bare pest name is reached.
+    "ମାଟିଆ ଗୁଣ୍ଡି ପୋକ": "gundhi bug",
+
+    # ମଧ୍ୟମ ... ଜମି IS A LAND TYPE, PINNED HERE BECAUSE THE DATA FILE CANNOT
+    # GUARANTEE IT.
+    #
+    # services/synonyms.py already carries a "medium land" entry for exactly
+    # these phrases, and on a clean checkout it wins. It does not win on the
+    # server: _load() merges synonyms.json OVER the built-in seed per canonical
+    # term, so a disk entry that lists one of these under
+    # "medium-maturing variety" is compiled at the same length as the land
+    # reading and the tie decides the farmer's answer. A question about medium
+    # LAND then arrives as a question about medium DURATION — a different
+    # agronomic question, answered confidently and wrongly.
+    #
+    # protect_input_terms() runs BEFORE canonicalise(), so substituting the
+    # English here takes the phrase out of reach of both the data file and the
+    # translator. "medium land" is the canonical term on both sides:
+    # entity_intent.LAND_TYPES maps it to land_type=medium_land.
+    "ମଧ୍ୟମ କିସମ ଜମି": "medium land",
+    "ମଧ୍ୟମ କିସମର ଜମି": "medium land",
+    "ମଧ୍ୟମ ପ୍ରକାର ଜମି": "medium land",
+    "ମଧ୍ୟମ ଜମି": "medium land",
 }
 
 
@@ -482,8 +532,16 @@ def protect_input_terms(odia_text: str) -> tuple[str, list[str]]:
         if not pattern.search(text):
             continue
         text = pattern.sub(token, text)
-        # the phrase rules emit 'BGA (blue-green algae)'; pin the bare acronym
-        bare = token.split(" ", 1)[0]
+        # The phrase rules emit two shapes: 'BGA (blue-green algae)', where the
+        # pin is the acronym before the bracket, and 'false smut', which is a
+        # two-word name that must be pinned WHOLE.
+        #
+        # Splitting on the first SPACE pinned 'false' for 'false smut' — a
+        # common English word that tells retrieval nothing, and that
+        # reassert_tokens then appended on its own as a bare '(false)' when
+        # Google rendered the term as 'fake smut'. Splitting on ' (' instead
+        # keeps the acronym behaviour and pins multi-word names intact.
+        bare = token.split(" (", 1)[0]
         if bare not in found:
             found.append(bare)
 
