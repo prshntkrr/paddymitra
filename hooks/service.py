@@ -41,6 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
@@ -233,12 +234,36 @@ def _run_pipeline(inbound) -> object:
     the Query and sends nothing. Delivery is then this module's job, in one place
     for both paths.
     """
-    from queries.services.pipeline import (fetch_audio, run_pipeline_for_text,
+    from queries.services.pipeline import (fetch_audio, fetch_image,
+                                            run_pipeline_for_image,
+                                            run_pipeline_for_text,
                                             transcribe_audio_bytes)
 
     language = language_name(inbound.language, DEFAULT_LANGUAGE)
     asked_for = (inbound.raw_payload or {}).get("catalogue")
     catalogue = default_catalogue(asked_for)
+
+    if inbound.message_type == "image":
+        # A PHOTO RETURNS EARLY, because the steps below do not apply to one.
+        # Catalogue routing reads the question text to pick a corpus, and a
+        # photo's caption is at best a few words — routing on that would send
+        # most photos to whichever corpus the empty string resolves to. The
+        # caller's explicit "catalogue" still wins; otherwise the default
+        # answers, which is the same rule a caption-less message has always had.
+        data, suffix = fetch_image(inbound.media_url)
+        upload = ContentFile(data, name=f"whatsapp-{inbound.pk}{suffix}")
+        log.info("whatsapp generic: image query from %s (%d bytes) -> catalogue %s",
+                 inbound.from_number or "?", len(data), getattr(catalogue, "pk", None))
+        return run_pipeline_for_image(
+            catalogue=catalogue,
+            farmer_language=language,
+            uploaded_image=upload,
+            district=(inbound.raw_payload or {}).get("district", "") or "",
+            generate_tts=True,
+            hook=None,
+            whatsapp_number=inbound.from_number,
+            user_query_text=inbound.text,
+        )
 
     query_text, trace, source_audio = inbound.text, None, None
     if inbound.message_type == "audio":

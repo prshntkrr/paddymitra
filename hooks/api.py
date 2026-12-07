@@ -163,15 +163,26 @@ def whatsapp_message(request):
         return _error("phone is required", 400)
 
     message_type = str(payload.get("message_type") or "text").strip().lower()
-    if message_type not in ("text", "audio"):
-        return _error("message_type must be 'text' or 'audio'", 400)
+    if message_type not in ("text", "audio", "image"):
+        return _error("message_type must be 'text', 'audio' or 'image'", 400)
 
     text = str(payload.get("message") or payload.get("text") or "").strip()
+    # One column holds the media link whatever kind it is, so `media_url` is
+    # read for both — a caller that sends a photo as "media_url" and a caller
+    # that sends "image_url" mean the same thing.
     audio_url = str(payload.get("audio_url") or payload.get("media_url") or "").strip()
+    image_url = str(payload.get("image_url") or payload.get("media_url") or "").strip()
 
     if message_type == "audio":
         if not audio_url:
             return _error("audio_url is required when message_type is 'audio'", 400)
+    elif message_type == "image":
+        # The caption is OPTIONAL and is NOT a second question. A photo on its
+        # own asks "what is this"; a photo with a caption asks the caption, and
+        # run_pipeline_for_image reconciles the two — it is told to answer the
+        # caption and to say so when the visual match does not fit it.
+        if not image_url:
+            return _error("image_url is required when message_type is 'image'", 400)
     elif not text:
         return _error("message is required", 400)
 
@@ -193,7 +204,7 @@ def whatsapp_message(request):
         phone=phone,
         message_type=message_type,
         text=text,
-        media_url=audio_url,
+        media_url=image_url if message_type == "image" else audio_url,
         language=language,
         raw_payload=payload,
         hook=None,                       # this API has no hook, by design

@@ -743,3 +743,124 @@ class LanguageTests(TestCase):
 
     def test_an_unknown_language_is_passed_through_rather_than_dropped(self):
         self.assertEqual(service.language_name("Marathi"), "Marathi")
+
+
+class ImageQueryTests(GenericApiTestCase):
+    """A photo through POST /api/v1/whatsapp/message/.
+
+    What matters here is that a photo does not quietly become a text question.
+    Before this, message_type was limited to text and audio, so the webhook
+    path blanked a photo's media_url and answered the caption alone — a farmer
+    photographing diseased leaves with the caption "what is this?" got a
+    generic answer that had never seen the picture.
+    """
+
+    def image(self, **over):
+        payload = {"message_id": "img_1", "phone": "+919876543210",
+                   "message_type": "image",
+                   "image_url": "https://example.com/leaf.jpg"}
+        payload.update(over)
+        return payload
+
+    # ── validation ────────────────────────────────────────────────────────
+
+    def test_an_image_request_is_accepted_and_queued(self):
+        with patch.object(service, "dispatch") as dispatch:
+            response = self.post(self.image())
+        self.assertEqual(response.status_code, 202)
+        dispatch.assert_called_once_with(InboundMessage.objects.get().pk)
+        record = InboundMessage.objects.get()
+        self.assertEqual(record.message_type, "image")
+        self.assertEqual(record.media_url, "https://example.com/leaf.jpg")
+
+    def test_image_url_is_required_for_an_image_request(self):
+        response = self.post(self.image(image_url=""))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("image_url is required", response.json()["error"])
+
+    def test_a_photo_needs_no_caption(self):
+        # A photo on its own is a complete question: "what is this?"
+        with patch.object(service, "dispatch"):
+            response = self.post(self.image())
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(InboundMessage.objects.get().text, "")
+
+    def test_media_url_is_accepted_as_the_image_link(self):
+        # Callers that send every attachment as "media_url" must work too.
+        with patch.object(service, "dispatch"):
+            self.post(self.image(image_url=None, media_url="https://e.co/a.jpg"))
+        self.assertEqual(InboundMessage.objects.get().media_url,
+                         "https://e.co/a.jpg")
+
+    def test_an_unknown_message_type_is_still_refused(self):
+        response = self.post(self.image(message_type="video"))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("message_type must be", response.json()["error"])
+
+    def test_the_pipeline_never_runs_inside_the_request(self):
+        with patch.object(service, "dispatch"), \
+             patch("queries.services.pipeline.run_pipeline_for_image") as rag:
+            self.post(self.image())
+        rag.assert_not_called()
+
+    # ── answering ─────────────────────────────────────────────────────────
+
+    def _record(self, **over):
+        fields = {"provider": InboundMessage.PROVIDER_GENERIC,
+                  "message_id": "i1", "from_number": "+91987",
+                  "message_type": "image",
+                  "media_url": "https://example.com/leaf.jpg"}
+        fields.update(over)
+        return InboundMessage.objects.create(**fields)
+
+    def test_a_photo_goes_to_the_image_pipeline_not_the_text_one(self):
+        record = self._record(language="Odia")
+        with patch("queries.services.pipeline.fetch_image",
+                   return_value=(b"\xff\xd8jpeg", ".jpg")) as fetch, \
+             patch("queries.services.pipeline.run_pipeline_for_image",
+                   return_value=self.answered_query()) as image_rag, \
+             patch("queries.services.pipeline.run_pipeline_for_text") as text_rag, \
+             patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
+            service.answer_message(record.pk)
+
+        text_rag.assert_not_called()
+        fetch.assert_called_once_with("https://example.com/leaf.jpg")
+        kwargs = image_rag.call_args.kwargs
+        self.assertEqual(kwargs["uploaded_image"].read(), b"\xff\xd8jpeg")
+        self.assertTrue(kwargs["uploaded_image"].name.endswith(".jpg"))
+        # No hook on this path, so the pipeline must not send anything itself —
+        # delivery belongs to hooks/service.py, in one place for both paths.
+        self.assertIsNone(kwargs["hook"])
+
+    def test_the_caption_is_passed_as_the_question(self):
+        record = self._record(text="ଏହା କଣ ରୋଗ?", language="Odia")
+        with patch("queries.services.pipeline.fetch_image",
+                   return_value=(b"jpeg", ".jpg")), \
+             patch("queries.services.pipeline.run_pipeline_for_image",
+                   return_value=self.answered_query()) as rag, \
+             patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
+            service.answer_message(record.pk)
+        self.assertEqual(rag.call_args.kwargs["user_query_text"], "ଏହା କଣ ରୋଗ?")
+
+    def test_the_farmers_language_reaches_the_image_pipeline(self):
+        # The answer language is this argument. Hardcoding English here is what
+        # sent an Odia farmer an English advisory.
+        record = self._record(language="Odia")
+        with patch("queries.services.pipeline.fetch_image",
+                   return_value=(b"jpeg", ".jpg")), \
+             patch("queries.services.pipeline.run_pipeline_for_image",
+                   return_value=self.answered_query()) as rag, \
+             patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
+            service.answer_message(record.pk)
+        self.assertEqual(rag.call_args.kwargs["farmer_language"], "Odia")
+
+    def test_an_undownloadable_photo_is_recorded_as_failed(self):
+        record = self._record(message_id="i2")
+        with patch("queries.services.pipeline.fetch_image",
+                   side_effect=ValueError("image exceeds the 12 MB limit")), \
+             patch("queries.services.pipeline.run_pipeline_for_image") as rag:
+            service.answer_message(record.pk)
+        rag.assert_not_called()
+        record.refresh_from_db()
+        self.assertEqual(record.status, InboundMessage.STATUS_FAILED)
+        self.assertIn("12 MB", record.error)

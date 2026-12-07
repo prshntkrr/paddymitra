@@ -7226,9 +7226,23 @@ def run_pipeline_for_image(
             )
 
     # Run the existing text pipeline using the synthesized English query.
+    #
+    # THE FARMER'S LANGUAGE IS PASSED THROUGH, NOT REPLACED WITH "English".
+    # This used to hardcode "English" on the grounds that the synthesized query
+    # already is English — true of the QUESTION, but farmer_language governs the
+    # ANSWER as well, so an Odia farmer's image query came back in English. On
+    # the demo page that is merely wrong; over WhatsApp it is useless.
+    #
+    # Passing Odia with an English query is a case the pipeline already handles,
+    # and the two halves are deliberate:
+    #   * looks_english() skips the inbound translation, so the synthesized
+    #     English reaches retrieval untouched.
+    #   * language_of_question() never overrides a non-English label, so the
+    #     answer is translated back, with the fluency repair, de-transliteration
+    #     and spoken register that only run when target_lang is not English.
     q = run_pipeline_for_text(
         catalogue=catalogue,
-        farmer_language="English",          # synthesized query is already English
+        farmer_language=farmer_language or "English",
         query_text=synth_query_en,
         district=district,
         generate_tts=generate_tts,
@@ -7260,7 +7274,16 @@ def run_pipeline_for_image(
         )
         q.ai_response_text = warning + (q.ai_response_text or "")
         if q.ai_response_text_local:
-            q.ai_response_text_local = warning + q.ai_response_text_local
+            # Translated, not pasted. The local text is what the farmer reads
+            # and is now genuinely in their language, so an English caveat
+            # stapled to the front of it is the one sentence they cannot read.
+            local_warning = warning
+            if (farmer_language or "English") != "English":
+                try:
+                    local_warning = translate(warning, "English", farmer_language)
+                except Exception:               # noqa: BLE001
+                    local_warning = warning     # a caveat in English beats none
+            q.ai_response_text_local = local_warning + q.ai_response_text_local
 
     q.save()
 
@@ -7290,6 +7313,51 @@ def fetch_audio(url: str) -> tuple:
     if suffix not in (".ogg", ".opus", ".mp3", ".m4a", ".wav", ".amr", ".aac"):
         suffix = ".ogg"                    # what WhatsApp voice notes actually are
     return response.content, suffix
+
+
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+IMAGE_MAX_BYTES = 12 * 1024 * 1024
+
+
+def fetch_image(url: str) -> tuple:
+    """(bytes, suffix) for a photo at `url`. Mirrors fetch_audio.
+
+    SIZE IS CAPPED, unlike audio. A voice note is bounded by WhatsApp itself;
+    an `image_url` is whatever the caller points at, and this runs on a worker
+    thread inside the web process, so an unbounded download is the whole
+    service's memory. The cap is checked against the declared length first and
+    then while streaming, because a wrong or absent Content-Length is exactly
+    what an oversized body looks like.
+    """
+    if not url:
+        raise ValueError("image_url missing")
+    response = requests.get(url, timeout=30, stream=True)
+    response.raise_for_status()
+
+    declared = response.headers.get("Content-Length")
+    if declared and declared.isdigit() and int(declared) > IMAGE_MAX_BYTES:
+        raise ValueError(
+            f"image is {int(declared) // (1024 * 1024)} MB; the limit is "
+            f"{IMAGE_MAX_BYTES // (1024 * 1024)} MB"
+        )
+
+    chunks, total = [], 0
+    for chunk in response.iter_content(64 * 1024):
+        total += len(chunk)
+        if total > IMAGE_MAX_BYTES:
+            response.close()
+            raise ValueError(
+                f"image exceeds the {IMAGE_MAX_BYTES // (1024 * 1024)} MB limit"
+            )
+        chunks.append(chunk)
+
+    suffix = os.path.splitext(urlparse(url).path)[1].lower()
+    if suffix not in IMAGE_SUFFIXES:
+        # A gateway's media link is often an opaque id with no extension. JPEG
+        # is what WhatsApp photos are; PIL sniffs the real format anyway, so the
+        # suffix only has to be something Pillow will agree to open.
+        suffix = ".jpg"
+    return b"".join(chunks), suffix
 
 
 def transcribe_audio_bytes(data: bytes, suffix: str = ".ogg",
