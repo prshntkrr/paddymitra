@@ -71,6 +71,31 @@ def add_image(knowledge_image) -> int:
     return 1
 
 
+def reindex(queryset, on_progress=None) -> tuple[int, list]:
+    """Embed every image in `queryset`, returning (indexed, failures).
+
+    FAILURES ARE RETURNED, NOT SWALLOWED. Both callers in image_bank/views.py
+    used to log each exception and report only the success count, so a run
+    where every single image failed rendered "re-indexed 0 image(s)" as a
+    SUCCESS message. That is how 526 rows ended up flagged indexed=True with
+    an empty collection: the flag is written inside add_image() and nothing
+    clears it, so it records that an image was indexed once, never that it
+    still is. Counting the failures is what makes the next wipe visible.
+    """
+    indexed = 0
+    failures = []
+    for ki in queryset:
+        try:
+            add_image(ki)
+            indexed += 1
+        except Exception as exc:
+            log.exception("Reindex failed for image %s", ki.pk)
+            failures.append((ki.pk, str(exc)))
+        if on_progress:
+            on_progress(ki, indexed, failures)
+    return indexed, failures
+
+
 def remove_image(ki_id: int):
     try:
         _collection().delete(ids=[f"ki:{ki_id}"])

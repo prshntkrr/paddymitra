@@ -18,6 +18,7 @@ from .services.image_vector_store import (
     add_image as vs_add,
     count as vs_count,
     purge_catalogue as vs_purge_catalogue,
+    reindex as vs_reindex,
     remove_group as vs_remove_group,
     remove_image as vs_remove,
     reset_collection as vs_reset,
@@ -300,17 +301,8 @@ def reindex_catalogue(request, slug):
     catalogue = get_object_or_404(Catalogue, slug=slug)
     # First purge every vector belonging to this catalogue (kills orphans).
     vs_purge_catalogue(catalogue.id)
-    n = 0
-    for ki in KnowledgeImage.objects.filter(catalogue=catalogue):
-        try:
-            vs_add(ki)
-            n += 1
-        except Exception:
-            log.exception("Reindex failed for %s", ki.pk)
-    messages.success(
-        request,
-        f"Purged old vectors and reindexed {n} image(s) in '{catalogue.name}'.",
-    )
+    n, failures = vs_reindex(KnowledgeImage.objects.filter(catalogue=catalogue))
+    _report_reindex(request, n, failures, f"in '{catalogue.name}'")
     return redirect("image_bank:groups", slug=catalogue.slug)
 
 
@@ -324,15 +316,33 @@ def purge_all_vectors(request):
         messages.error(request, "Only administrators can purge image vectors.")
         return redirect("image_bank:list")
     vs_reset()
-    n = 0
-    for ki in KnowledgeImage.objects.all():
-        try:
-            vs_add(ki)
-            n += 1
-        except Exception:
-            log.exception("Re-add failed for %s", ki.pk)
-    messages.success(
-        request,
-        f"Purged the entire image vector store and re-indexed {n} image(s) from the DB.",
-    )
+    n, failures = vs_reindex(KnowledgeImage.objects.all())
+    _report_reindex(request, n, failures, "across every catalogue")
     return redirect("image_bank:list")
+
+
+def _report_reindex(request, indexed: int, failures: list, scope: str):
+    """Tell the truth about a reindex, including when it indexed nothing.
+
+    The vectors are dropped BEFORE the re-embed in both callers, so a run that
+    fails silently leaves the image bank empty while the page says it worked —
+    which is the state this project was found in, with 526 rows flagged
+    indexed=True and an empty collection. A failure has to be an error message.
+    """
+    if failures and not indexed:
+        messages.error(
+            request,
+            f"Reindex failed for all {len(failures)} image(s) {scope}; the vector "
+            f"store is now EMPTY. First error: {failures[0][1]}. See the log for "
+            "the rest, and re-run once it is fixed — image queries will not match "
+            "anything until then.",
+        )
+        return
+    if failures:
+        messages.warning(
+            request,
+            f"Reindexed {indexed} image(s) {scope}, but {len(failures)} failed "
+            f"and are not searchable. First error: {failures[0][1]}",
+        )
+        return
+    messages.success(request, f"Purged old vectors and reindexed {indexed} image(s) {scope}.")

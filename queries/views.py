@@ -153,32 +153,11 @@ class QueryChatView(LoginRequiredMixin, TemplateView):
         ctx["form"] = QueryDemoForm()
         return ctx
 
-        image = form.cleaned_data.get("image")
-        try:
-            if image:
-                query = run_pipeline_for_image(
-                    catalogue=form.cleaned_data["catalogue"],
-                    farmer_language=form.cleaned_data["farmer_language"],
-                    uploaded_image=image,
-                    district=form.cleaned_data["district"] or "",
-                    generate_tts=form.cleaned_data["generate_tts"],
-                    user_type=form.cleaned_data["user_type"],
-                    user_query_text=form.cleaned_data.get("query_text") or "",
-                )
-            else:
-                query = run_pipeline_for_text(
-                    catalogue=form.cleaned_data["catalogue"],
-                    farmer_language=form.cleaned_data["farmer_language"],
-                    query_text=form.cleaned_data["query_text"],
-                    district=form.cleaned_data["district"] or "",
-                    generate_tts=form.cleaned_data["generate_tts"],
-                    user_type=form.cleaned_data["user_type"],
-                )
-        except Exception as exc:
-            log.exception("Demo pipeline failed")
-            messages.error(self.request, f"Pipeline error: {exc}")
-            return self.form_invalid(form)
-        return redirect("queries:detail", pk=query.pk)
+    # NOTE: the chat page does NOT support image queries. 26 lines of
+    # form_valid() were pasted below the `return ctx` above and so never ran —
+    # deleted. The chat page posts to demo_chat(), which reads request.FILES
+    # for "audio" only, and chat.html has no file input for an image either.
+    # Image-as-query lives on the Demo / Test Query page (QueryDemoView).
 
 @login_required
 @require_POST
