@@ -29,13 +29,11 @@ PASSWORD = "T3st-passphrase!2027"
 
 
 def make_user(email, role_name=None, **extra):
+    # No `username`: User.save() derives it. Passing one here would hide the
+    # very collision these tests exist to prevent.
     role = Role.objects.get(name=role_name) if role_name else None
     return User.objects.create_user(
-        email=email,
-        password=PASSWORD,
-        username=email.split("@")[0],
-        role=role,
-        **extra,
+        email=email, password=PASSWORD, role=role, **extra,
     )
 
 
@@ -47,6 +45,51 @@ class RolesFixture(TestCase):
         for name in (Role.ADMINISTRATOR, Role.EDITOR,
                      Role.KNOWLEDGE_WORKER, Role.REVIEWER):
             Role.objects.get_or_create(name=name)
+
+
+class UsernameTests(RolesFixture):
+    """`username` is unused for login but unique in the schema.
+
+    Every caller used to derive it from the email's local part, which is not
+    unique. create_default_admin died on
+    "Duplicate entry 'admin' for key 'accounts_user.username'" because
+    admin@irri.local already held "admin", and the Add User screen would have
+    returned a 500 on the same input.
+    """
+
+    def test_two_addresses_sharing_a_local_part_can_both_exist(self):
+        make_user("admin@irri.local", Role.ADMINISTRATOR)
+        make_user("admin@irri.co", Role.ADMINISTRATOR)      # must not raise
+        self.assertEqual(2, User.objects.filter(email__startswith="admin@").count())
+        self.assertEqual(
+            2, User.objects.filter(email__startswith="admin@")
+            .values("username").distinct().count())
+
+    def test_a_username_given_explicitly_is_respected(self):
+        user = User.objects.create_user(
+            email="explicit@irri.co", password=PASSWORD, username="chosen")
+        self.assertEqual("chosen", user.username)
+
+    def test_the_derived_username_fits_the_column(self):
+        long_email = ("x" * 200) + "@irri.co"
+        user = User.objects.create_user(email=long_email, password=PASSWORD)
+        self.assertLessEqual(len(user.username), 150)
+
+    def test_a_truncation_collision_still_resolves(self):
+        first = ("y" * 200) + "@irri.co"
+        second = ("y" * 200) + "@irri.org"     # identical for 150 characters
+        a = User.objects.create_user(email=first, password=PASSWORD)
+        b = User.objects.create_user(email=second, password=PASSWORD)
+        self.assertNotEqual(a.username, b.username)
+        self.assertLessEqual(len(b.username), 150)
+
+    def test_resaving_a_user_keeps_their_username(self):
+        user = make_user("stable@irri.co", Role.EDITOR)
+        original = user.username
+        user.full_name = "Renamed"
+        user.save()
+        user.refresh_from_db()
+        self.assertEqual(original, user.username)
 
 
 class StatusTests(RolesFixture):

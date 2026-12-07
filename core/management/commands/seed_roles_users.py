@@ -37,7 +37,9 @@ class Command(BaseCommand):
             user, created = User.objects.get_or_create(
                 email=email,
                 defaults={
-                    "username": email.split("@")[0],
+                    # `username` is derived in User.save(). Setting it from the
+                    # email's local part here is what collided once a second
+                    # admin@... address was added on a unique column.
                     "full_name": name,
                     "role": role,
                     "organization_type": org,

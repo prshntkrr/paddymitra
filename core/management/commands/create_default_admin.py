@@ -79,7 +79,8 @@ class Command(BaseCommand):
         user, created = User.objects.get_or_create(
             email=email,
             defaults={
-                "username": email.split("@")[0],
+                # `username` is derived in User.save(); setting it from the
+                # email's local part collided with an existing "admin".
                 "full_name": DEFAULT_NAME,
                 "role": role,
                 "organization_type": User.ORG_IRRI,

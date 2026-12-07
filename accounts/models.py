@@ -119,9 +119,39 @@ class User(AbstractUser):
         screens, the Django admin, the seed command and the shell. The one path
         it cannot cover is `queryset.update()`, which bypasses save() by
         design — hence the check in EmailAuthenticationForm as well.
+
+        It also fills `username` when nothing set it — see _derive_username.
         """
         self.is_active = self.status == self.STATUS_ACTIVE
+        if not self.username:
+            self.username = self._derive_username()
         super().save(*args, **kwargs)
+
+    def _derive_username(self) -> str:
+        """A unique `username`, which login ignores but the schema requires.
+
+        AbstractUser keeps `username` unique, and this project logs in by
+        email, so the field is dead weight that still has to hold a distinct
+        value. Every caller was deriving it the same wrong way — from the
+        email's local part, `email.split("@")[0]` — which is not unique:
+        admin@irri.local and admin@irri.co both want "admin", and the second
+        insert dies on a duplicate-key error a long way from the code that
+        caused it. That was a real failure, from create_default_admin, and the
+        Add User screen would have produced a 500 the same way.
+
+        The whole email is unique by constraint, so it is the obvious source.
+        The suffix loop only covers addresses that differ beyond the
+        150-character cut: unlikely, but a wrong guess here is a 500.
+        """
+        base = (self.email or "").strip().lower()[:150]
+        candidate = base
+        others = type(self)._default_manager.exclude(pk=self.pk)
+        suffix = 1
+        while others.filter(username=candidate).exists():
+            suffix += 1
+            tail = f"-{suffix}"
+            candidate = f"{base[:150 - len(tail)]}{tail}"
+        return candidate
 
     @property
     def is_administrator(self) -> bool:

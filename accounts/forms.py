@@ -76,9 +76,9 @@ class UserCreateForm(forms.ModelForm):
 
     def save(self, commit=True):
         user = super().save(commit=False)
-        # Use email prefix as username for AbstractUser compatibility (unused).
-        if not user.username:
-            user.username = user.email.split("@")[0]
+        # `username` is filled by User.save(). Deriving it here from the
+        # email's local part is what broke: two addresses sharing a local part
+        # collide on a unique column.
         user.set_password(self.cleaned_data["password1"])
         if commit:
             user.save()
