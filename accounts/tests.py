@@ -14,6 +14,7 @@ Grouped by what goes wrong if the rule is lost:
   DefaultAdminTests      the bootstrap command running twice
 """
 import os
+from io import StringIO
 from unittest import mock
 
 from django.contrib.auth import authenticate
@@ -300,10 +301,13 @@ class DefaultAdminTests(TestCase):
     BOOTSTRAP = "Bootstrap#Pass2027"
 
     def create(self, *args, password=None, **kwargs):
+        # stdout is swallowed, not just quieted: the command reports through
+        # self.stdout.write, which verbosity=0 does not suppress, so a run
+        # otherwise prints six lines per test and buries a real failure.
         return call_command(
             "create_default_admin",
             f"--password={password or self.BOOTSTRAP}",
-            *args, verbosity=0, **kwargs,
+            *args, verbosity=0, stdout=StringIO(), **kwargs,
         )
 
     def test_it_creates_a_usable_administrator(self):
@@ -319,7 +323,7 @@ class DefaultAdminTests(TestCase):
         # The point of having no default in the source: the command must fail
         # loudly rather than create an account with a guessable credential.
         with self.assertRaises(CommandError):
-            call_command("create_default_admin", verbosity=0)
+            call_command("create_default_admin", verbosity=0, stdout=StringIO())
         self.assertFalse(User.objects.filter(email="admin@irri.co").exists())
 
     def test_running_it_twice_does_not_reset_a_changed_password(self):
@@ -340,7 +344,7 @@ class DefaultAdminTests(TestCase):
         # Follows from the above: with the account already usable, a deploy
         # script can call this without the credential in its environment.
         self.create()
-        call_command("create_default_admin", verbosity=0)   # must not raise
+        call_command("create_default_admin", verbosity=0, stdout=StringIO())   # must not raise
         self.assertIsNotNone(
             authenticate(email="admin@irri.co", password=self.BOOTSTRAP))
 
@@ -370,6 +374,6 @@ class DefaultAdminTests(TestCase):
         with mock.patch.dict(
             os.environ, {"DEFAULT_ADMIN_PASSWORD": "FromEnv#Pass2027"}
         ):
-            call_command("create_default_admin", verbosity=0)
+            call_command("create_default_admin", verbosity=0, stdout=StringIO())
         self.assertIsNotNone(
             authenticate(email="admin@irri.co", password="FromEnv#Pass2027"))
