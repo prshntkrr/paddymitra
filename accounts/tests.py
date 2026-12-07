@@ -13,8 +13,12 @@ Grouped by what goes wrong if the rule is lost:
   AccessTests            a non-administrator reaching the user screens
   DefaultAdminTests      the bootstrap command running twice
 """
+import os
+from unittest import mock
+
 from django.contrib.auth import authenticate
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase
 from django.urls import reverse
 
@@ -248,54 +252,81 @@ class AccessTests(RolesFixture):
 
 
 class DefaultAdminTests(TestCase):
-    def test_the_command_creates_a_usable_administrator(self):
-        call_command("create_default_admin", verbosity=0)
+    """The bootstrap command. It runs on deploys, so re-running must be safe."""
+
+    BOOTSTRAP = "Bootstrap#Pass2027"
+
+    def create(self, *args, password=None, **kwargs):
+        return call_command(
+            "create_default_admin",
+            f"--password={password or self.BOOTSTRAP}",
+            *args, verbosity=0, **kwargs,
+        )
+
+    def test_it_creates_a_usable_administrator(self):
+        self.create()
         user = User.objects.get(email="admin@irri.co")
         self.assertEqual(Role.ADMINISTRATOR, user.role.name)
         self.assertTrue(user.is_active)
         self.assertTrue(user.is_staff)
         self.assertIsNotNone(
-            authenticate(email="admin@irri.co", password="Admin#2027"))
+            authenticate(email="admin@irri.co", password=self.BOOTSTRAP))
+
+    def test_it_refuses_to_invent_a_password(self):
+        # The point of having no default in the source: the command must fail
+        # loudly rather than create an account with a guessable credential.
+        with self.assertRaises(CommandError):
+            call_command("create_default_admin", verbosity=0)
+        self.assertFalse(User.objects.filter(email="admin@irri.co").exists())
 
     def test_running_it_twice_does_not_reset_a_changed_password(self):
-        # It is meant to be safe on every deploy, so it must not undo a
-        # password an administrator has since changed.
-        call_command("create_default_admin", verbosity=0)
+        # Safe on every deploy means it must not undo a password an
+        # administrator has since changed.
+        self.create()
         user = User.objects.get(email="admin@irri.co")
         user.set_password("something-else-entirely")
         user.save()
 
-        call_command("create_default_admin", verbosity=0)
+        self.create()
         self.assertIsNotNone(
             authenticate(email="admin@irri.co",
                          password="something-else-entirely"))
         self.assertEqual(1, User.objects.filter(email="admin@irri.co").count())
 
-    def test_reset_password_forces_the_default_back(self):
-        call_command("create_default_admin", verbosity=0)
-        user = User.objects.get(email="admin@irri.co")
-        user.set_password("something-else-entirely")
-        user.save()
-
-        call_command("create_default_admin", "--reset-password", verbosity=0)
+    def test_a_repeat_run_needs_no_password_at_all(self):
+        # Follows from the above: with the account already usable, a deploy
+        # script can call this without the credential in its environment.
+        self.create()
+        call_command("create_default_admin", verbosity=0)   # must not raise
         self.assertIsNotNone(
-            authenticate(email="admin@irri.co", password="Admin#2027"))
+            authenticate(email="admin@irri.co", password=self.BOOTSTRAP))
+
+    def test_reset_password_replaces_it(self):
+        self.create()
+        self.create("--reset-password", password="Rotated#Pass2027")
+        self.assertIsNotNone(
+            authenticate(email="admin@irri.co", password="Rotated#Pass2027"))
 
     def test_it_repairs_an_admin_that_lost_its_role(self):
-        call_command("create_default_admin", verbosity=0)
+        self.create()
         User.objects.filter(email="admin@irri.co").update(
             role=None, status=User.STATUS_INACTIVE)
 
-        call_command("create_default_admin", verbosity=0)
+        self.create()
         user = User.objects.get(email="admin@irri.co")
         self.assertEqual(Role.ADMINISTRATOR, user.role.name)
         self.assertEqual(User.STATUS_ACTIVE, user.status)
+        self.assertTrue(user.is_active)
 
-    def test_a_supplied_email_and_password_are_used(self):
-        call_command(
-            "create_default_admin",
-            "--email=boss@example.org", "--password=Another#Pass2027",
-            verbosity=0,
-        )
+    def test_a_supplied_email_is_used(self):
+        self.create("--email=boss@example.org", password="Another#Pass2027")
         self.assertIsNotNone(
             authenticate(email="boss@example.org", password="Another#Pass2027"))
+
+    def test_the_password_can_come_from_the_environment(self):
+        with mock.patch.dict(
+            os.environ, {"DEFAULT_ADMIN_PASSWORD": "FromEnv#Pass2027"}
+        ):
+            call_command("create_default_admin", verbosity=0)
+        self.assertIsNotNone(
+            authenticate(email="admin@irri.co", password="FromEnv#Pass2027"))

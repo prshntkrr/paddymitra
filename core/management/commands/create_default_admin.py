@@ -4,26 +4,30 @@ Idempotent and safe to run on every deploy: an existing account keeps its
 password unless --reset-password is passed, so a re-run cannot silently
 revert a password an administrator has already changed.
 
-    python manage.py create_default_admin
-    python manage.py create_default_admin --reset-password
-    DEFAULT_ADMIN_EMAIL=... DEFAULT_ADMIN_PASSWORD=... python manage.py create_default_admin
+    DEFAULT_ADMIN_PASSWORD='...' python manage.py create_default_admin
+    python manage.py create_default_admin --password='...'
+    python manage.py create_default_admin --reset-password --password='...'
 
-THE DEFAULT PASSWORD IS A BOOTSTRAP CREDENTIAL, NOT A PRODUCTION ONE. It is
-written here in plain text, so treat it as public the moment this repository is
-cloned, shared or pushed. Override it with DEFAULT_ADMIN_PASSWORD on any host
-that is reachable from outside, or change it from the Users screen straight
-after the first sign-in. The command prints a reminder when the baked-in
-default is used.
+THERE IS NO DEFAULT PASSWORD IN THIS FILE, DELIBERATELY.
+
+A password written here would be in the repository's history permanently, and
+public to everyone who can read it — now and after anyone leaves. Supplying it
+is the operator's job, so the command refuses to invent one and fails with a
+clear message instead. Put it in the server's .env as DEFAULT_ADMIN_PASSWORD,
+or pass --password for a one-off run.
+
+Creating the account is still only a bootstrap: the password reaches the shell
+history of whoever runs it, so change it from the Users screen once you are
+signed in.
 """
 import os
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from accounts.models import Role, User
 
 DEFAULT_EMAIL = "admin@irri.co"
-DEFAULT_PASSWORD = "Admin#2027"
 DEFAULT_NAME = "System Administrator"
 
 
@@ -37,7 +41,8 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--password",
-            default=os.environ.get("DEFAULT_ADMIN_PASSWORD", DEFAULT_PASSWORD),
+            default=os.environ.get("DEFAULT_ADMIN_PASSWORD", ""),
+            help="Required when creating the account or resetting its password.",
         )
         parser.add_argument(
             "--reset-password",
@@ -49,6 +54,22 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         email = options["email"].strip().lower()
         password = options["password"]
+
+        # Decide whether a password is needed BEFORE writing anything, so a
+        # missing one fails with an explanation instead of leaving a new
+        # account that nobody can sign in to.
+        existing = User.objects.filter(email=email).first()
+        needs_password = (
+            existing is None
+            or options["reset_password"]
+            or not existing.has_usable_password()
+        )
+        if needs_password and not password:
+            raise CommandError(
+                "No password supplied. Set DEFAULT_ADMIN_PASSWORD in the "
+                "environment or pass --password='...'. There is no default in "
+                "the source, so that a credential never enters git history."
+            )
 
         role, _ = Role.objects.get_or_create(
             name=Role.ADMINISTRATOR,
@@ -77,7 +98,7 @@ class Command(BaseCommand):
             user.is_staff = True
             user.is_superuser = True
 
-        if created or options["reset_password"] or not user.has_usable_password():
+        if needs_password:
             user.set_password(password)
 
         user.save()      # derives is_active from status
@@ -85,18 +106,12 @@ class Command(BaseCommand):
         verb = "Created" if created else "Repaired"
         self.stdout.write(self.style.SUCCESS(f"{verb} administrator: {email}"))
 
-        if created or options["reset_password"]:
-            if password == DEFAULT_PASSWORD:
-                self.stdout.write(
-                    self.style.WARNING(
-                        "  Password is the built-in default, which is public in "
-                        "the source. Change it from the Users screen after "
-                        "signing in, or set DEFAULT_ADMIN_PASSWORD and re-run "
-                        "with --reset-password."
-                    )
-                )
-            else:
-                self.stdout.write("  Password set from the supplied value.")
+        if needs_password:
+            self.stdout.write(
+                "  Password set from the supplied value. Change it from the "
+                "Users screen once you are signed in — it is in the shell "
+                "history of whoever ran this."
+            )
         else:
             self.stdout.write(
                 "  Existing password left untouched "
