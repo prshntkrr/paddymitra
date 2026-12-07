@@ -103,6 +103,50 @@ class User(AbstractUser):
     def __str__(self) -> str:
         return self.full_name or self.email
 
+    def save(self, *args, **kwargs):
+        """Keep `is_active` in step with `status`.
+
+        STATUS IS THE SINGLE SOURCE OF TRUTH, AND IT HAS TO BE.
+
+        `status` was added alongside Django's own `is_active`, which gave the
+        same concept two switches. Nothing joined them, and only `is_active` is
+        consulted when somebody logs in — so an administrator could set a user
+        to Inactive, see "Inactive" in the list and in the dashboard count, and
+        that user would keep signing in. A deactivation control that does not
+        deactivate anybody is worse than no control at all.
+
+        Syncing here rather than in the form covers every writer: the admin
+        screens, the Django admin, the seed command and the shell. The one path
+        it cannot cover is `queryset.update()`, which bypasses save() by
+        design — hence the check in EmailAuthenticationForm as well.
+        """
+        self.is_active = self.status == self.STATUS_ACTIVE
+        super().save(*args, **kwargs)
+
+    @property
+    def is_administrator(self) -> bool:
+        return bool(self.role and self.role.name == Role.ADMINISTRATOR)
+
+    @property
+    def is_last_administrator(self) -> bool:
+        """True when demoting or deleting this user would lock everyone out.
+
+        An Administrator is the only role that can reach the user screens, so
+        the last one standing cannot be removed, demoted or deactivated. The
+        recovery path otherwise is shell access on the server.
+        """
+        if not self.is_administrator:
+            return False
+        return (
+            type(self)
+            ._default_manager.filter(
+                role__name=Role.ADMINISTRATOR, status=self.STATUS_ACTIVE
+            )
+            .exclude(pk=self.pk)
+            .count()
+            == 0
+        )
+
     @property
     def display_name(self) -> str:
         return self.full_name or self.email.split("@")[0]
