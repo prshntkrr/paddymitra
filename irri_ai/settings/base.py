@@ -230,6 +230,20 @@ PICKY_ASSIST_SEND_URL = config(
 PICKY_ASSIST_APPLICATION = config("PICKY_ASSIST_APPLICATION", default="")
 PICKY_ASSIST_PRIORITY = config("PICKY_ASSIST_PRIORITY", default="1")
 
+# --- PDSA (Wadhwani AI) rice pest/disease identifier ----------------------
+
+# The identifier for image queries. A rice-leaf photo goes to this endpoint
+# instead of CLIP + RAG: it is a trained pest/disease model with an explicit
+# abstain/rejection vocabulary, from Wadhwani AI. Key lives in .env — never
+# in source. crop_age is the age in days the advisory is gated against; 45
+# is the default when the caller does not know.
+PDSA_API_URL = config(
+    "PDSA_API_URL", default="https://npss-api.wadhwaniai.org/api/v2/predict"
+)
+PDSA_API_KEY = config("PDSA_API_KEY", default="")
+PDSA_DEFAULT_CROP_AGE = config("PDSA_DEFAULT_CROP_AGE", default=45, cast=int)
+PDSA_TIMEOUT_SECONDS = config("PDSA_TIMEOUT_SECONDS", default=30, cast=int)
+
 # The inbound webhook is a PUBLIC url — the farmer's gateway is the only thing
 # that should be able to POST to it. Without the shared secret, anyone who
 # guesses the path can spend our OpenAI budget and write rows into Query. So a

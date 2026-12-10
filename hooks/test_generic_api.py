@@ -799,7 +799,7 @@ class ImageQueryTests(GenericApiTestCase):
 
     def test_the_pipeline_never_runs_inside_the_request(self):
         with patch.object(service, "dispatch"), \
-             patch("queries.services.pipeline.run_pipeline_for_image") as rag:
+             patch("queries.services.pipeline.run_pipeline_for_pdsa_image") as rag:
             self.post(self.image())
         rag.assert_not_called()
 
@@ -817,7 +817,7 @@ class ImageQueryTests(GenericApiTestCase):
         record = self._record(language="Odia")
         with patch("queries.services.pipeline.fetch_image",
                    return_value=(b"\xff\xd8jpeg", ".jpg")) as fetch, \
-             patch("queries.services.pipeline.run_pipeline_for_image",
+             patch("queries.services.pipeline.run_pipeline_for_pdsa_image",
                    return_value=self.answered_query()) as image_rag, \
              patch("queries.services.pipeline.run_pipeline_for_text") as text_rag, \
              patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
@@ -826,17 +826,16 @@ class ImageQueryTests(GenericApiTestCase):
         text_rag.assert_not_called()
         fetch.assert_called_once_with("https://example.com/leaf.jpg")
         kwargs = image_rag.call_args.kwargs
-        self.assertEqual(kwargs["uploaded_image"].read(), b"\xff\xd8jpeg")
-        self.assertTrue(kwargs["uploaded_image"].name.endswith(".jpg"))
-        # No hook on this path, so the pipeline must not send anything itself —
-        # delivery belongs to hooks/service.py, in one place for both paths.
-        self.assertIsNone(kwargs["hook"])
+        # The PDSA path takes bytes, not an upload wrapper: PDSA is a multipart
+        # POST, not a local CLIP call, so there is no File to hand it.
+        self.assertEqual(kwargs["image_bytes"], b"\xff\xd8jpeg")
+        self.assertEqual(kwargs["image_suffix"], ".jpg")
 
     def test_the_caption_is_passed_as_the_question(self):
         record = self._record(text="ଏହା କଣ ରୋଗ?", language="Odia")
         with patch("queries.services.pipeline.fetch_image",
                    return_value=(b"jpeg", ".jpg")), \
-             patch("queries.services.pipeline.run_pipeline_for_image",
+             patch("queries.services.pipeline.run_pipeline_for_pdsa_image",
                    return_value=self.answered_query()) as rag, \
              patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
             service.answer_message(record.pk)
@@ -848,7 +847,7 @@ class ImageQueryTests(GenericApiTestCase):
         record = self._record(language="Odia")
         with patch("queries.services.pipeline.fetch_image",
                    return_value=(b"jpeg", ".jpg")), \
-             patch("queries.services.pipeline.run_pipeline_for_image",
+             patch("queries.services.pipeline.run_pipeline_for_pdsa_image",
                    return_value=self.answered_query()) as rag, \
              patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
             service.answer_message(record.pk)
@@ -858,9 +857,49 @@ class ImageQueryTests(GenericApiTestCase):
         record = self._record(message_id="i2")
         with patch("queries.services.pipeline.fetch_image",
                    side_effect=ValueError("image exceeds the 12 MB limit")), \
-             patch("queries.services.pipeline.run_pipeline_for_image") as rag:
+             patch("queries.services.pipeline.run_pipeline_for_pdsa_image") as rag:
             service.answer_message(record.pk)
         rag.assert_not_called()
         record.refresh_from_db()
         self.assertEqual(record.status, InboundMessage.STATUS_FAILED)
         self.assertIn("12 MB", record.error)
+
+
+class PDSACropAgeTests(ImageQueryTests):
+    """crop_age in the request reaches PDSA; the default is 45 (None here)."""
+
+    def test_a_requested_crop_age_is_forwarded(self):
+        record = self._record()
+        record.raw_payload = {"crop_age": 60}
+        record.save(update_fields=["raw_payload"])
+        with patch("queries.services.pipeline.fetch_image",
+                   return_value=(b"jpeg", ".jpg")), \
+             patch("queries.services.pipeline.run_pipeline_for_pdsa_image",
+                   return_value=self.answered_query()) as rag, \
+             patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
+            service.answer_message(record.pk)
+        self.assertEqual(rag.call_args.kwargs["crop_age"], 60)
+
+    def test_an_absent_crop_age_leaves_the_default_to_the_pipeline(self):
+        # None means "use PDSA_DEFAULT_CROP_AGE". Hardcoding 45 in the service
+        # would hide a setting change.
+        record = self._record()
+        with patch("queries.services.pipeline.fetch_image",
+                   return_value=(b"jpeg", ".jpg")), \
+             patch("queries.services.pipeline.run_pipeline_for_pdsa_image",
+                   return_value=self.answered_query()) as rag, \
+             patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
+            service.answer_message(record.pk)
+        self.assertIsNone(rag.call_args.kwargs["crop_age"])
+
+    def test_a_malformed_crop_age_is_treated_as_absent(self):
+        record = self._record()
+        record.raw_payload = {"crop_age": "not-a-number"}
+        record.save(update_fields=["raw_payload"])
+        with patch("queries.services.pipeline.fetch_image",
+                   return_value=(b"jpeg", ".jpg")), \
+             patch("queries.services.pipeline.run_pipeline_for_pdsa_image",
+                   return_value=self.answered_query()) as rag, \
+             patch("queries.services.whatsapp.send_answer", return_value={"ok": True}):
+            service.answer_message(record.pk)
+        self.assertIsNone(rag.call_args.kwargs["crop_age"])

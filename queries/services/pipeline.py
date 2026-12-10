@@ -7121,6 +7121,105 @@ def identify_from_image(image_path: str, catalogue=None) -> dict:
     }
 
 
+def run_pipeline_for_pdsa_image(
+    farmer_language: str,
+    image_bytes: bytes,
+    image_suffix: str = ".jpg",
+    crop_age: int | None = None,
+    district: str = "",
+    generate_tts: bool = False,
+    whatsapp_number: str = "",
+    user_query_text: str = "",
+    catalogue=None,
+) -> "Query":
+    """Rice pest/disease image entry point, via PDSA (Wadhwani AI).
+
+    What this is for: the photo path that matters to the client. A rice-leaf
+    photo goes to PDSA, PDSA returns a trained prediction with age-gated OUAT
+    advisory text, and this function renders that into an English block and
+    runs it through the SAME Odia translation chain the rest of the pipeline
+    uses — so the farmer gets spoken Odia with ...ନ୍ତୁ imperatives, not PDSA's
+    written register.
+
+    Returns a Query the delivery layer can send over WhatsApp.
+    """
+    from .pdsa import identify, render_answer, PDSAError
+
+    effective_age = crop_age if crop_age is not None else int(
+        getattr(settings, "PDSA_DEFAULT_CROP_AGE", 45))
+
+    # The PDSA call is ONE place the whole pest-disease image path can fail.
+    # A timeout or a bad key must not drop the farmer's question: we record
+    # the Query with a readable message and let delivery send it. Fabricating
+    # agronomic advice from the LLM here would be worse than saying so.
+    try:
+        data = identify(image_bytes, image_suffix, effective_age)
+        english_answer, label = render_answer(data, farmer_language)
+        pred = (data.get("prediction_data") or {}).get("top_prediction", "")
+    except (PDSAError, requests.RequestException) as exc:
+        log.exception("PDSA call failed")
+        english_answer = (
+            "The pest/disease identification service could not be reached just "
+            "now. Please try again in a few minutes, or describe the symptoms "
+            "in a text message."
+        )
+        label, data, pred = "service_error", {}, ""
+
+    # ROUTE THROUGH THE SAME TRANSLATE PATH AS EVERY OTHER ANSWER. Not a shortcut
+    # to _google_translate: the Odia chain is translate() -> _fix_odia_fluency
+    # -> _correct_odia -> _detransliterate_odia -> to_spoken, and bypassing any
+    # of them is what gives the "formal written register" problem the client
+    # already complained about. prepare_for_tts does the same sequence that
+    # run_pipeline_for_text does after generation.
+    farmer_language = farmer_language or "English"
+    if farmer_language == "English":
+        answer_local = english_answer
+    else:
+        try:
+            answer_local = translate(english_answer, "English", farmer_language)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("PDSA: translate to %s failed (%s); sending English",
+                        farmer_language, exc)
+            answer_local = english_answer
+
+    q = Query.objects.create(
+        whatsapp_number=whatsapp_number,
+        district=district,
+        hook=None,
+        catalogue=catalogue,
+        original_query_language=farmer_language,
+        original_query_text=(f"[IMAGE QUERY / PDSA] {user_query_text}".strip()
+                             if user_query_text else "[IMAGE QUERY / PDSA]"),
+        ai_response_text=english_answer,
+        ai_response_text_local=answer_local,
+        status="Responded",
+        pipeline_trace={
+            "image_query": {
+                "engine": "pdsa",
+                "pdsa_label": label,
+                "pdsa_top_prediction": pred,
+                "pdsa_crop_age": effective_age,
+                "pdsa_caption": user_query_text,
+            },
+        },
+    )
+
+    if generate_tts:
+        try:
+            # Same path the text and FAQ branches use: prepare_for_tts spells
+            # out units and numbers for the voice, then tts_synthesize returns
+            # bytes. Bypassing either is what gives the "machine-sounding" Odia.
+            spoken = prepare_for_tts(answer_local, farmer_language)
+            audio_bytes = tts_synthesize(spoken, language=farmer_language)
+            if audio_bytes:
+                q.ai_response_voice_file.save(
+                    f"q{q.pk}.mp3", ContentFile(audio_bytes), save=True)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("PDSA: TTS failed (%s); answer goes out text-only", exc)
+
+    return q
+
+
 def run_pipeline_for_image(
     catalogue, farmer_language: str, uploaded_image,
     district: str = "", generate_tts: bool = False, hook=None,

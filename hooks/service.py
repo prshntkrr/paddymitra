@@ -235,7 +235,7 @@ def _run_pipeline(inbound) -> object:
     for both paths.
     """
     from queries.services.pipeline import (fetch_audio, fetch_image,
-                                            run_pipeline_for_image,
+                                            run_pipeline_for_pdsa_image,
                                             run_pipeline_for_text,
                                             transcribe_audio_bytes)
 
@@ -244,25 +244,37 @@ def _run_pipeline(inbound) -> object:
     catalogue = default_catalogue(asked_for)
 
     if inbound.message_type == "image":
-        # A PHOTO RETURNS EARLY, because the steps below do not apply to one.
-        # Catalogue routing reads the question text to pick a corpus, and a
-        # photo's caption is at best a few words — routing on that would send
-        # most photos to whichever corpus the empty string resolves to. The
-        # caller's explicit "catalogue" still wins; otherwise the default
-        # answers, which is the same rule a caption-less message has always had.
+        # A PHOTO GOES TO PDSA, not to CLIP + RAG.
+        #
+        # PDSA (Wadhwani AI) is a trained rice pest/disease identifier with an
+        # explicit abstain/rejection vocabulary and age-gated OUAT advisory
+        # text. For a rice-leaf photo it is the right answer; the CLIP + RAG
+        # path gives a similarity match against a frozen bank and an advisory
+        # written by an LLM. See PDSA API Documentation: IRRI for the contract.
+        #
+        # No catalogue routing: PDSA's advisories are not catalogue-scoped, and
+        # a caption is too short to route on anyway (see the earlier comment
+        # on the CLIP branch). crop_age defaults to PDSA_DEFAULT_CROP_AGE when
+        # the caller does not send it — the field is required by PDSA, so the
+        # caller's job is only to override the default when it knows.
         data, suffix = fetch_image(inbound.media_url)
-        upload = ContentFile(data, name=f"whatsapp-{inbound.pk}{suffix}")
-        log.info("whatsapp generic: image query from %s (%d bytes) -> catalogue %s",
-                 inbound.from_number or "?", len(data), getattr(catalogue, "pk", None))
-        return run_pipeline_for_image(
-            catalogue=catalogue,
+        raw = inbound.raw_payload or {}
+        try:
+            crop_age = int(raw["crop_age"]) if raw.get("crop_age") is not None else None
+        except (ValueError, TypeError):
+            crop_age = None
+        log.info("whatsapp generic: image query from %s (%d bytes) -> PDSA",
+                 inbound.from_number or "?", len(data))
+        return run_pipeline_for_pdsa_image(
             farmer_language=language,
-            uploaded_image=upload,
-            district=(inbound.raw_payload or {}).get("district", "") or "",
+            image_bytes=data,
+            image_suffix=suffix,
+            crop_age=crop_age,
+            district=raw.get("district", "") or "",
             generate_tts=True,
-            hook=None,
             whatsapp_number=inbound.from_number,
             user_query_text=inbound.text,
+            catalogue=catalogue,       # recorded on the Query for traceability only
         )
 
     query_text, trace, source_audio = inbound.text, None, None
