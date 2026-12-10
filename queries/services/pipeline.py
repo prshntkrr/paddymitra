@@ -7148,22 +7148,39 @@ def run_pipeline_for_pdsa_image(
     effective_age = crop_age if crop_age is not None else int(
         getattr(settings, "PDSA_DEFAULT_CROP_AGE", 45))
 
-    # The PDSA call is ONE place the whole pest-disease image path can fail.
-    # A timeout or a bad key must not drop the farmer's question: we record
-    # the Query with a readable message and let delivery send it. Fabricating
-    # agronomic advice from the LLM here would be worse than saying so.
+    # Normalise the photo BEFORE calling PDSA. The farmer may have sent a WebP
+    # sticker, an animated gif, or a document in a format PDSA does not take;
+    # each of those gets a specific farmer-facing reply, not a cryptic 400 or a
+    # silent failure. jpg/png go through untouched; gif/webp are re-encoded to
+    # JPEG; anything else returns a refusal with the list of supported formats.
+    data = {}
+    pred = ""
     try:
-        data = identify(image_bytes, image_suffix, effective_age)
-        english_answer, label = render_answer(data, farmer_language)
-        pred = (data.get("prediction_data") or {}).get("top_prediction", "")
-    except (PDSAError, requests.RequestException) as exc:
-        log.exception("PDSA call failed")
+        image_bytes, image_suffix = _normalise_image_for_pdsa(image_bytes)
+    except UnsupportedImageFormat as exc:
+        log.info("PDSA skipped: %s", exc)
         english_answer = (
-            "The pest/disease identification service could not be reached just "
-            "now. Please try again in a few minutes, or describe the symptoms "
-            "in a text message."
+            "We could not read that photo. Please send one as JPG, JPEG, PNG, "
+            "GIF or WebP — a plain photo taken from the camera works."
         )
-        label, data, pred = "service_error", {}, ""
+        label = "unsupported_format"
+    else:
+        # The PDSA call is ONE place the whole pest-disease image path can fail.
+        # A timeout or a bad key must not drop the farmer's question: we record
+        # the Query with a readable message and let delivery send it. Fabricating
+        # agronomic advice from the LLM here would be worse than saying so.
+        try:
+            data = identify(image_bytes, image_suffix, effective_age)
+            english_answer, label = render_answer(data, farmer_language)
+            pred = (data.get("prediction_data") or {}).get("top_prediction", "")
+        except (PDSAError, requests.RequestException) as exc:
+            log.exception("PDSA call failed")
+            english_answer = (
+                "The pest/disease identification service could not be reached "
+                "just now. Please try again in a few minutes, or describe the "
+                "symptoms in a text message."
+            )
+            label = "service_error"
 
     # ROUTE THROUGH THE SAME TRANSLATE PATH AS EVERY OTHER ANSWER. Not a shortcut
     # to _google_translate: the Odia chain is translate() -> _fix_odia_fluency
@@ -7414,8 +7431,69 @@ def fetch_audio(url: str) -> tuple:
     return response.content, suffix
 
 
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 IMAGE_MAX_BYTES = 12 * 1024 * 1024
+
+
+
+PDSA_ACCEPTED_FORMATS = {"JPEG", "PNG"}
+# What WhatsApp actually forwards, minus the ones PDSA already takes. Each is
+# re-encoded to JPEG before PDSA sees it. Keep this list in step with the
+# message the farmer gets on an unsupported upload, below.
+PDSA_CONVERTIBLE_FORMATS = {"WEBP", "GIF"}
+PDSA_ALL_FORMATS = PDSA_ACCEPTED_FORMATS | PDSA_CONVERTIBLE_FORMATS
+
+
+class UnsupportedImageFormat(ValueError):
+    """The photo is not in one of the five formats WhatsApp forwards."""
+
+
+def _normalise_image_for_pdsa(image_bytes: bytes) -> tuple[bytes, str]:
+    """(bytes, suffix) ready for PDSA; raises UnsupportedImageFormat otherwise.
+
+    SNIFFED BY PIL, not by the URL extension. WhatsApp media links are usually
+    opaque ids with no extension, and a sticker that happens to end in .jpg is
+    still a WebP — trusting the URL would let gif/webp reach PDSA and come back
+    400 Invalid Input, which is both wasteful and unhelpful to the farmer.
+
+    GIF and WebP are converted to JPEG. An animated gif is flattened to its
+    first frame, because PDSA has no "video" concept and a farmer who sends a
+    moving leaf wants the leaf.
+    """
+    from PIL import Image, UnidentifiedImageError
+    from io import BytesIO
+
+    try:
+        img = Image.open(BytesIO(image_bytes))
+        img.load()        # force the decoder to actually look at the bytes
+    except (UnidentifiedImageError, OSError) as exc:
+        raise UnsupportedImageFormat(
+            "the file could not be read as an image"
+        ) from exc
+
+    fmt = (img.format or "").upper()
+    if fmt not in PDSA_ALL_FORMATS:
+        raise UnsupportedImageFormat(
+            f"image format {fmt or 'unknown'} is not supported"
+        )
+
+    if fmt in PDSA_ACCEPTED_FORMATS:
+        suffix = ".png" if fmt == "PNG" else ".jpg"
+        return image_bytes, suffix
+
+    # gif / webp -> jpeg. RGBA is flattened onto white because PDSA does not
+    # take alpha; keeping the alpha channel would produce a black mask around
+    # anything transparent, which an identifier would read as damage.
+    if img.mode in ("RGBA", "LA", "P"):
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        bg.paste(img, mask=img.convert("RGBA").split()[-1] if img.mode != "P"
+                 else None)
+        img = bg
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
+    out = BytesIO()
+    img.save(out, format="JPEG", quality=90)
+    return out.getvalue(), ".jpg"
 
 
 def fetch_image(url: str) -> tuple:
