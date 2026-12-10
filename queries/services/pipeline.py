@@ -5528,6 +5528,14 @@ def generate_answer(query_text_en: str, retrieved_hits: list, user_type: str = "
         # answer, it is a different answer: asked when and how much fertiliser
         # to apply, a farmer was given three stages, four products and seven
         # figures, and had to find their own question inside it.
+        + "\nMULTIPLE QUESTIONS IN ONE MESSAGE:\n"
+        + "- If the farmer asked more than one thing (two or more distinct "
+        + "questions in the same message, often joined by 'and', 'also', "
+        + "'ଓ', 'ଆଉ', or separated by '?'), answer EACH ONE in turn, in the "
+        + "order asked. One short line per question, each grounded in the "
+        + "CONTEXT. Do not merge them into a single paragraph, and do not "
+        + "drop any. If the CONTEXT does not hold the answer for one of "
+        + "them, say so for that one and still answer the others.\n"
         + "\nANSWER SCOPE (apply in this order):\n"
         + "  1. Answer the question the farmer actually asked.\n"
         + "  2. Use ONLY the CONTEXT for every fact in that answer.\n"
