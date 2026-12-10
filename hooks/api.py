@@ -75,6 +75,12 @@ def _error(message: str, status: int, **extra):
     return JsonResponse({"error": message, **extra}, status=status)
 
 
+def _log_bad_request(payload: dict, reason: str) -> None:
+    # ponytail: keys-only, no values — a payload may hold a phone or media URL.
+    keys = sorted(payload.keys()) if isinstance(payload, dict) else []
+    log.warning("generic whatsapp api: 400 %s; payload keys=%s", reason, keys)
+
+
 def _flag(payload: dict, name: str, default: bool) -> bool:
     """A boolean from JSON true/false or from the strings a form post sends."""
     value = payload.get(name, default)
@@ -160,10 +166,12 @@ def whatsapp_message(request):
     # ── validation ────────────────────────────────────────────────────────
     phone = str(payload.get("phone") or payload.get("from") or "").strip()
     if not phone:
+        _log_bad_request(payload, "phone missing")
         return _error("phone is required", 400)
 
     message_type = str(payload.get("message_type") or "text").strip().lower()
     if message_type not in ("text", "audio", "image"):
+        _log_bad_request(payload, f"bad message_type={message_type!r}")
         return _error("message_type must be 'text', 'audio' or 'image'", 400)
 
     text = str(payload.get("message") or payload.get("text") or "").strip()
@@ -175,6 +183,7 @@ def whatsapp_message(request):
 
     if message_type == "audio":
         if not audio_url:
+            _log_bad_request(payload, "audio_url missing")
             return _error("audio_url is required when message_type is 'audio'", 400)
     elif message_type == "image":
         # The caption is OPTIONAL and is NOT a second question. A photo on its
@@ -182,8 +191,10 @@ def whatsapp_message(request):
         # run_pipeline_for_image reconciles the two — it is told to answer the
         # caption and to say so when the visual match does not fit it.
         if not image_url:
+            _log_bad_request(payload, "image_url missing")
             return _error("image_url is required when message_type is 'image'", 400)
     elif not text:
+        _log_bad_request(payload, "text missing")
         return _error("message is required", 400)
 
     # Fail here rather than on the worker: a deployment that cannot answer
