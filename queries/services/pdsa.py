@@ -54,10 +54,15 @@ def identify(image_bytes: bytes, suffix: str, crop_age: int) -> dict:
     mime = {".png": "image/png", ".jpeg": "image/jpeg", ".jpg": "image/jpeg"}.get(
         (suffix or "").lower(), "image/jpeg"
     )
+    form = {"vendor": VENDOR, "crop": CROP, "crop_age": str(int(crop_age))}
+    if getattr(settings, "PDSA_TEST_MODE", False):
+        form["test"] = "True"
+    if getattr(settings, "PDSA_META", False):
+        form["meta"] = "True"
     response = requests.post(
         settings.PDSA_API_URL,
         headers={"x-api-key": settings.PDSA_API_KEY},
-        data={"vendor": VENDOR, "crop": CROP, "crop_age": str(int(crop_age))},
+        data=form,
         files={"model_input": (filename, image_bytes, mime)},
         timeout=settings.PDSA_TIMEOUT_SECONDS,
     )

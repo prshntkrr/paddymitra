@@ -238,11 +238,16 @@ PICKY_ASSIST_PRIORITY = config("PICKY_ASSIST_PRIORITY", default="1")
 # in source. crop_age is the age in days the advisory is gated against; 45
 # is the default when the caller does not know.
 PDSA_API_URL = config(
-    "PDSA_API_URL", default="https://npss-api.wadhwaniai.org/api/v2/predict"
+    "PDSA_API_URL", default="https://npss-api.wadhwaniai.org/api/v2/predict/"
 )
 PDSA_API_KEY = config("PDSA_API_KEY", default="")
 PDSA_DEFAULT_CROP_AGE = config("PDSA_DEFAULT_CROP_AGE", default=45, cast=int)
 PDSA_TIMEOUT_SECONDS = config("PDSA_TIMEOUT_SECONDS", default=30, cast=int)
+# PDSA has a sandbox mode: test=True does not hit the production inference and
+# meta=True asks for diagnostic fields in the response. Turn them on in .env
+# while verifying a key or wiring the endpoint, turn them off in production.
+PDSA_TEST_MODE = config("PDSA_TEST_MODE", default=False, cast=bool)
+PDSA_META = config("PDSA_META", default=False, cast=bool)
 
 # The inbound webhook is a PUBLIC url — the farmer's gateway is the only thing
 # that should be able to POST to it. Without the shared secret, anyone who
