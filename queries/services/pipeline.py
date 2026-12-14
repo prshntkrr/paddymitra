@@ -5288,8 +5288,20 @@ def generate_answer(query_text_en: str, retrieved_hits: list, user_type: str = "
             log.info("variety request: season fallback entering for season=%s "
                      "(pool was empty, retrying without season)",
                      intent.attributes["season"])
+            # Strip the season from the attributes AND from condition_terms.
+            # condition_terms is built from the QUESTION text too, so a bare
+            # "rabi" still sat in the wanted set after stripping the facet,
+            # which is why the first fallback found nothing: every variety row
+            # was still rejected for not naming a season the KB does not name.
+            season_words = set()
+            for canon in entity_intent.SEASONS:
+                season_words.update(w.lower() for w in entity_intent.SEASONS[canon])
+            stripped_terms = frozenset(
+                t for t in intent.condition_terms if t.lower() not in season_words)
             stripped_attrs = dataclasses.replace(intent.attributes_found, season="")
-            stripped_intent = dataclasses.replace(intent, attributes_found=stripped_attrs)
+            stripped_intent = dataclasses.replace(
+                intent, attributes_found=stripped_attrs,
+                condition_terms=stripped_terms)
             retry_pool = entity_intent.candidate_pool(stripped_intent, retrieved_hits)
             log.info("variety request: season fallback retry returned %d candidate(s)",
                      len(retry_pool))
