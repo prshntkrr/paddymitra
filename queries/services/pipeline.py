@@ -5480,15 +5480,44 @@ def generate_answer(query_text_en: str, retrieved_hits: list, user_type: str = "
                               + (", ".join(value) if isinstance(value, list) else value)
                               for facet, value in intent.attributes.items())
             log.info("variety request: nothing in the context supports %s", asked)
-            variety_note = (
-                "\n\nNO VARIETY IN THE CONTEXT IS SUPPORTED FOR WHAT WAS ASKED "
-                "(" + asked + "). Say plainly that the information available "
-                "does not identify a variety for it, and stop. Do NOT name a "
-                "variety from the CONTEXT and do NOT say that a variety has "
-                "this property: the CONTEXT describes those varieties by "
-                "OTHER attributes — a land type, a grain size, a plant height — "
-                "and none of those is what was asked for. Naming them here "
-                "would tell the farmer something no document says.\n")
+            # SEASON-ONLY DEAD-END. The knowledge base is primarily kharif
+            # rice. A farmer asking for a rabi variety hits nothing — the
+            # filter correctly rejects every row because no row names "rabi".
+            # Saying "no variety identified" and stopping is honest but
+            # useless: the farmer doesn't learn that rabi coverage is a KB
+            # gap, not a question they asked badly. Spell it out, and offer
+            # the variety names that ARE in the retrieved CONTEXT so they
+            # can act on something.
+            season_asked = intent.attributes.get("season")
+            season_only = season_asked and len(intent.attributes) == 1
+            if season_only:
+                variety_note = (
+                    "\n\nTHE KNOWLEDGE BASE DOES NOT COVER "
+                    + season_asked.upper() + " RICE VARIETIES.\n"
+                    "The documents available here are OUAT advisories for "
+                    "kharif (monsoon) rice. The farmer asked for a "
+                    + season_asked + " variety and no row in the CONTEXT "
+                    "is tagged for it.\n"
+                    "Answer in TWO short sentences:\n"
+                    "  1. Say plainly that the knowledge base covers kharif "
+                    "rice, not " + season_asked + " rice specifically.\n"
+                    "  2. If the CONTEXT names any rice variety at all (CR "
+                    "Dhan ..., Swarna Shreya, DRR Dhan 81, Pusa Basmati "
+                    "..., etc.), list up to three as the varieties the KB "
+                    "DOES know about, and say they are kharif varieties.\n"
+                    "Do NOT claim any of those varieties is suitable for "
+                    + season_asked + ": no document says so.\n")
+            else:
+                variety_note = (
+                    "\n\nNO VARIETY IN THE CONTEXT IS SUPPORTED FOR WHAT WAS "
+                    "ASKED (" + asked + "). Say plainly that the information "
+                    "available does not identify a variety for it, and stop. "
+                    "Do NOT name a variety from the CONTEXT and do NOT say "
+                    "that a variety has this property: the CONTEXT describes "
+                    "those varieties by OTHER attributes — a land type, a "
+                    "grain size, a plant height — and none of those is what "
+                    "was asked for. Naming them here would tell the farmer "
+                    "something no document says.\n")
     # Pest-topic guard: when the question is about pests/diseases/insects,
     # prevent the LLM from substituting unrelated fertilizer advice.
     _pest_re = re.compile(
