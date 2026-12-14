@@ -5285,9 +5285,14 @@ def generate_answer(query_text_en: str, retrieved_hits: list, user_type: str = "
         # the variety_note that already handles ecosystem framing.
         if not supported and intent.attributes.get("season"):
             import dataclasses
+            log.info("variety request: season fallback entering for season=%s "
+                     "(pool was empty, retrying without season)",
+                     intent.attributes["season"])
             stripped_attrs = dataclasses.replace(intent.attributes_found, season="")
             stripped_intent = dataclasses.replace(intent, attributes_found=stripped_attrs)
             retry_pool = entity_intent.candidate_pool(stripped_intent, retrieved_hits)
+            log.info("variety request: season fallback retry returned %d candidate(s)",
+                     len(retry_pool))
             if retry_pool:
                 log.info("variety request: season filter dropped (%s); "
                          "pool found %d candidate(s) without it",
