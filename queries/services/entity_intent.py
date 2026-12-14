@@ -354,6 +354,21 @@ NOT_A_CULTIVAR_NAME = frozenset({
     "september", "october", "november", "december",
     "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
     "nov", "dec",
+    # Herbicides, pesticides and fungicides whose names fit the
+    # "Capitalised word + number" shape of CULTIVAR_NAME_RE. Without this,
+    # "Pendimethalin 30" was being pulled into the variety candidate pool
+    # and surfaced to the farmer as a rice variety — which it is not.
+    # These are first-word-only guards (NOT_A_CULTIVAR_NAME is checked on
+    # the first token), so a single entry covers every strength/formulation
+    # ("Pendimethalin 30", "Pendimethalin 30 EC", "Pendimethalin 38.7 CS").
+    "pendimethalin", "butachlor", "pretilachlor", "bispyribac", "propanil",
+    "glyphosate", "paraquat", "atrazine", "oxyfluorfen", "oxadiargyl",
+    "carbendazim", "tricyclazole", "mancozeb", "propiconazole",
+    "hexaconazole", "azoxystrobin", "tebuconazole", "metalaxyl",
+    "chlorantraniliprole", "flubendiamide", "imidacloprid", "cypermethrin",
+    "chlorpyrifos", "fipronil", "thiamethoxam", "acephate", "carbaryl",
+    "spinosad", "lambda", "profenofos", "monocrotophos", "quinalphos",
+    "cartap", "buprofezin",
 })
 
 # For entities whose names are vocabulary rather than codes, a lexicon is

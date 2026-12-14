@@ -5263,10 +5263,39 @@ def generate_answer(query_text_en: str, retrieved_hits: list, user_type: str = "
                  len(must_name))
     # `must_name` already answered this one from the table; the ranked pool
     # below would only overwrite a complete list with a partial one.
+    # Was the pool found only after dropping the season facet? If so, the
+    # answer must own that — the farmer asked for a rabi variety and we are
+    # about to recommend varieties the corpus does not label by season.
+    season_fallback_used = False
+
     if not must_name and intent is not None and intent.name_kind == "cultivar":
         pool = entity_intent.candidate_pool(intent, retrieved_hits)
         supported = [c["name"] for c in pool]
         listed = "\n- ".join(_candidate_lines(pool))
+
+        # SEASON FALLBACK. OUAT variety sheets name an ecosystem on each row
+        # (upland, medium land, lowland) but almost never name the season —
+        # rice in Odisha is predominantly kharif, so the documents leave it
+        # implicit. A farmer asking for a RABI variety then hit a dead-end:
+        # zero candidates passed the season filter, and the answer said
+        # "nothing identified" even when half a dozen variety rows were in
+        # the retrieved CONTEXT. Retry without the season facet; if that
+        # finds candidates, offer them with a note that the KB does not
+        # tag variety lines by season. The note lives further below, inside
+        # the variety_note that already handles ecosystem framing.
+        if not supported and intent.attributes.get("season"):
+            import dataclasses
+            stripped_attrs = dataclasses.replace(intent.attributes_found, season="")
+            stripped_intent = dataclasses.replace(intent, attributes_found=stripped_attrs)
+            retry_pool = entity_intent.candidate_pool(stripped_intent, retrieved_hits)
+            if retry_pool:
+                log.info("variety request: season filter dropped (%s); "
+                         "pool found %d candidate(s) without it",
+                         intent.attributes["season"], len(retry_pool))
+                pool = retry_pool
+                supported = [c["name"] for c in pool]
+                listed = "\n- ".join(_candidate_lines(pool))
+                season_fallback_used = True
 
         # THE FARMER NEVER SAID WHICH LAND THEY HAVE. A varietal sheet
         # recommends a variety FOR an ecosystem — shallow favourable lowland,
@@ -5403,7 +5432,17 @@ def generate_answer(query_text_en: str, retrieved_hits: list, user_type: str = "
                 "call it 'the best', 'the highest yielding' or better than the "
                 "others unless the CONTEXT itself ranks them.\n"
                 + criterion_note
-                + ecosystem_note)
+                + ecosystem_note
+                + (("\n\nSEASON NOT ON THE VARIETY ROWS. The farmer asked for "
+                    "a " + intent.attributes.get("season", "")
+                    + " variety, but the CONTEXT's variety rows do not state a "
+                    "season (the documents mostly cover kharif rice and leave "
+                    "the season implicit). Start the answer with one short "
+                    "sentence saying so: the knowledge base does not tag "
+                    "varieties by season, and the names below are therefore "
+                    "listed without confirming season. Then list the varieties "
+                    "with their ecosystem/conditions as above.\n")
+                   if season_fallback_used else ""))
         elif ecosystem_note:
             # Nothing in the CONTEXT supports a recommendation, and the farmer
             # never said which land they have. Asking is the whole answer.
