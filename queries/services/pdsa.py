@@ -2,10 +2,10 @@
 
 For a rice-leaf photo this is the right engine, not CLIP: a trained model with
 an explicit abstain/rejection vocabulary and age-gated OUAT advisory text.
-The caller sends bytes, we send a multipart POST, and this module returns an
-already-rendered English block the pipeline can pass through its normal Odia
-chain — so the answer is in spoken Odia with ...ନ୍ତୁ imperatives like every
-other answer, not the formal written register PDSA returns.
+The caller sends bytes, we send a multipart POST, and this module renders the
+answer. For an identified photo the farmer gets PDSA's own English and Odia
+text, both untouched (render_answer + render_native): nothing of PDSA's is
+translated or rewritten on our side.
 
 Everything here is pure functions and plain dicts. No Django import, no
 mutation of PDSA's response — the adapter builds a new structure.
@@ -13,7 +13,7 @@ mutation of PDSA's response — the adapter builds a new structure.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 import requests
 from django.conf import settings
@@ -133,42 +133,87 @@ def render_answer(data: dict, farmer_language: str) -> tuple[str, str]:
             "empty",
         )
 
-    # Step 5 & 6: build the English block the Odia chain will translate.
-    # English is always present (the document says so), so no fallback is
-    # needed here — the pipeline's own translate() does language rendering.
-    pest_name = _best(guidelines.get("pest_disease"), "en") or (
-        prediction.get("top_prediction", "").replace("_", " ").title()
-    )
-    is_pest = bool(prediction.get("pests"))
-    category = "pest" if is_pest else "disease" if prediction.get("diseases") else "issue"
+    # Step 5 & 6: build the English block. It is stored as ai_response_text
+    # and is what non-Odia languages translate from.
+    return _render_guidelines(data, _LABELS["English"],
+                              lambda loc: _best(loc, "en")), "identified"
 
-    lines = [f"The photo shows **{pest_name}** ({category})."]
+
+# Fixed headings around PDSA's fields; PDSA's text itself is never changed.
+# ponytail: Odia labels are ours, not PDSA's: have the client's Odia reviewer check them.
+_LABELS = {
+    "English": {"shows": "The photo shows **{name}** ({category}).",
+                "age": "\nFor crop age {band} days:",
+                "biological": "Biological", "mechanical": "Mechanical",
+                "chemical": "Chemical", "source": "Source",
+                "pest": "pest", "disease": "disease", "issue": "issue"},
+    "Odia": {"shows": "ଫଟୋରେ **{name}** ଦେଖାଯାଉଛି ({category})।",
+             "age": "\nଫସଲର ବୟସ {band} ଦିନ ପାଇଁ:",
+             "biological": "ଜୈବିକ", "mechanical": "ଯାନ୍ତ୍ରିକ",
+             "chemical": "ରାସାୟନିକ", "source": "ଉତ୍ସ",
+             "pest": "ପୋକ", "disease": "ରୋଗ", "issue": "ସମସ୍ୟା"},
+}
+
+
+def render_native(data: dict, farmer_language: str = "Odia") -> Optional[str]:
+    """PDSA's own localised text for an "identified" response, untouched.
+
+    Nothing is translated or rewritten. A field PDSA left empty (its docs: an
+    empty string means no translation) is left out here, since the English
+    block sent alongside already carries it. The pest name alone falls back to
+    PDSA's English, so the block still says what was found.
+    Returns None when we have no headings for the language.
+    """
+    labels = _LABELS.get(farmer_language)
+    code = LANGUAGE_CODES.get(farmer_language)
+    if labels is None or not code:
+        return None
+
+    def text_of(loc: Optional[dict]) -> str:
+        return (loc.get(code) or "").strip() if isinstance(loc, dict) else ""
+
+    pest = (data.get("crop_management_guidelines") or {}).get("pest_disease")
+    named = dict(data)
+    named["crop_management_guidelines"] = {
+        **(data.get("crop_management_guidelines") or {}),
+        "pest_disease": {code: _best(pest, code)},
+    }
+    return _render_guidelines(named, labels, text_of)
+
+
+def _render_guidelines(data: dict, labels: dict,
+                       text_of: Callable[[Optional[dict]], str]) -> str:
+    """One layout for every language; `text_of` picks each field's text."""
+    guidelines = data.get("crop_management_guidelines") or {}
+    prediction = data.get("prediction_data") or {}
+
+    pest_name = text_of(guidelines.get("pest_disease")) or (
+        (prediction.get("top_prediction") or "").replace("_", " ").title()
+    )
+    category = ("pest" if prediction.get("pests")
+                else "disease" if prediction.get("diseases") else "issue")
+
+    lines = [labels["shows"].format(name=pest_name, category=labels[category])]
 
     for entry in guidelines.get("age_specific_advisories") or []:
-        advisory = _best(entry.get("advisory"), "en")
-        biological = _best(entry.get("biological"), "en")
-        mechanical = _best(entry.get("mechanical"), "en")
-        chemical = _best(entry.get("chemical"), "en")
         band = entry.get("crop_age_range") or ""
-
         if band:
-            lines.append(f"\nFor crop age {band} days:")
+            lines.append(labels["age"].format(band=band))
+        advisory = text_of(entry.get("advisory"))
         if advisory:
             lines.append(advisory)
-        if biological:
-            lines.append(f"Biological: {biological}")
-        if mechanical:
-            lines.append(f"Mechanical: {mechanical}")
-        if chemical:
-            # Keep the exact chemical dose. _force_glossary_terms and the units
-            # cleanup in to_spoken handle "150 ml/ha" correctly already.
-            lines.append(f"Chemical: {chemical}")
+        # Chemical keeps its exact dose: _force_glossary_terms and the units
+        # cleanup in to_spoken handle "150 ml/ha" correctly already.
+        for field in ("biological", "mechanical", "chemical"):
+            text = text_of(entry.get(field))
+            if text:
+                lines.append(f"{labels[field]}: {text}")
 
         sources = entry.get("sources") or []
         if sources:
-            lines.append(f"Source: {', '.join(sources)}")
+            lines.append(f"{labels['source']}: {', '.join(sources)}")
 
-    return "\n".join(lines), "identified"
+    return "\n".join(lines)
 
 
 def _best(localised: Optional[dict], prefer: str = "en") -> str:

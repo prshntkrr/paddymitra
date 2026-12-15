@@ -7236,7 +7236,7 @@ def run_pipeline_for_pdsa_image(
 
     Returns a Query the delivery layer can send over WhatsApp.
     """
-    from .pdsa import identify, render_answer, PDSAError
+    from .pdsa import identify, render_answer, render_native, PDSAError
 
     effective_age = crop_age if crop_age is not None else int(
         getattr(settings, "PDSA_DEFAULT_CROP_AGE", 45))
@@ -7275,15 +7275,17 @@ def run_pipeline_for_pdsa_image(
             )
             label = "service_error"
 
-    # ROUTE THROUGH THE SAME TRANSLATE PATH AS EVERY OTHER ANSWER. Not a shortcut
-    # to _google_translate: the Odia chain is translate() -> _fix_odia_fluency
-    # -> _correct_odia -> _detransliterate_odia -> to_spoken, and bypassing any
-    # of them is what gives the "formal written register" problem the client
-    # already complained about. prepare_for_tts does the same sequence that
-    # run_pipeline_for_text does after generation.
+    # IDENTIFIED: PDSA's raw English and raw Odia, both, untouched (client
+    # decision). Nothing of PDSA's goes through translate() or the Odia chain.
+    # Everything else (rejected/abstained/empty/errors) is OUR text, so it
+    # still goes through translate() like every other answer.
     farmer_language = farmer_language or "English"
-    if farmer_language == "English":
-        answer_local = english_answer
+    odia_raw = render_native(data, "Odia") if label == "identified" else None
+    if odia_raw:
+        answer_local = f"{english_answer}\n\n{odia_raw}"
+        tts_text = odia_raw if farmer_language == "Odia" else english_answer
+    elif farmer_language == "English":
+        answer_local = tts_text = english_answer
     else:
         try:
             answer_local = translate(english_answer, "English", farmer_language)
@@ -7291,6 +7293,7 @@ def run_pipeline_for_pdsa_image(
             log.warning("PDSA: translate to %s failed (%s); sending English",
                         farmer_language, exc)
             answer_local = english_answer
+        tts_text = answer_local
 
     q = Query.objects.create(
         whatsapp_number=whatsapp_number,
@@ -7319,7 +7322,8 @@ def run_pipeline_for_pdsa_image(
             # Same path the text and FAQ branches use: prepare_for_tts spells
             # out units and numbers for the voice, then tts_synthesize returns
             # bytes. Bypassing either is what gives the "machine-sounding" Odia.
-            spoken = prepare_for_tts(answer_local, farmer_language)
+            # Voice note speaks one language: the farmer's.
+            spoken = prepare_for_tts(tts_text, farmer_language)
             audio_bytes = tts_synthesize(spoken, language=farmer_language)
             if audio_bytes:
                 q.ai_response_voice_file.save(

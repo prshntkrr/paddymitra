@@ -122,3 +122,40 @@ class RenderTests(SimpleTestCase):
         self.assertIn("Conserve spiders.", answer)
         self.assertIn("Chlorantraniliprole 18.5 SC @ 150 ml/ha.", answer)
         self.assertIn("OUAT publication", answer)
+
+
+class RenderNativeTests(SimpleTestCase):
+    """PDSA's own Odia goes out untouched; nothing is translated."""
+
+    DATA = {
+        "prediction_data": {"pests": ["hispa"], "diseases": []},
+        "crop_management_guidelines": {
+            "pest_disease": {"en": "Hispa", "or": "ଧାନ ପତ୍ରକୀଟ"},
+            "age_specific_advisories": [{
+                "crop_age_range": "41-60",
+                "advisory": None,
+                "biological": {"en": "Conserve spiders.", "or": "ବୁଢ଼ିଆଣୀ ସଂରକ୍ଷଣ କରନ୍ତୁ।"},
+                "mechanical": {"en": "Continue monitoring.", "or": ""},
+                "chemical": {"en": "Chlorantraniliprole 18.5 SC @ 150 ml/ha.", "or": ""},
+                "sources": ["OUAT publication"],
+            }],
+        },
+    }
+
+    def test_native_odia_is_raw_and_empty_fields_are_left_out(self):
+        out = pdsa.render_native(self.DATA, "Odia")
+        self.assertIn("ଧାନ ପତ୍ରକୀଟ", out)
+        self.assertIn("ବୁଢ଼ିଆଣୀ ସଂରକ୍ଷଣ କରନ୍ତୁ।", out)
+        self.assertNotIn("Continue monitoring.", out)   # English block has it
+        self.assertNotIn("Chlorantraniliprole", out)
+        self.assertIn("41-60", out)
+        self.assertIn("OUAT publication", out)
+
+    def test_an_empty_odia_pest_name_falls_back_to_pdsa_english(self):
+        data = {**self.DATA, "crop_management_guidelines": {
+            **self.DATA["crop_management_guidelines"],
+            "pest_disease": {"en": "Hispa", "or": ""}}}
+        self.assertIn("Hispa", pdsa.render_native(data, "Odia"))
+
+    def test_no_native_rendering_for_languages_without_headings(self):
+        self.assertIsNone(pdsa.render_native(self.DATA, "Hindi"))
